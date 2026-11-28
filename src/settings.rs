@@ -981,6 +981,23 @@ mod tests {
     }
 
     #[test]
+    fn cell_background_opacity_defaults_and_clamps_independently_of_terminal_opacity() {
+        let person = Person::default();
+        for (fields, expected) in [("", 1.0), (r#", "cell_background_opacity": 0.6"#, 0.6),
+            (r#", "cell_background_opacity": -0.5"#, 0.0), (r#", "cell_background_opacity": 1.5"#, 1.0)]
+        {
+            let root: crate::layout::Node = serde_json::from_str(&format!(
+                r#"{{"type": "row", "children": [], "terminal_opacity": 0.4{fields}}}"#
+            )).unwrap();
+            let settings = Settings::compose(&person, &root.look, true);
+            let value = serde_json::to_value(settings).unwrap();
+            assert_eq!(value["cell_background_opacity"], serde_json::json!(expected as f32), "{fields}");
+            assert_eq!(value["terminal_opacity"], serde_json::json!(0.4_f32));
+        }
+        assert!(serde_json::from_str::<crate::layout::Look>(r#"{"cell_background_opacity": "0.6"}"#).is_err());
+    }
+
+    #[test]
     fn layout_look_wins_and_settings_fill_what_it_leaves_unset() {
         let person = Person {
             font: Some("person".into()), font_size: Some(19.0), ui_font: Some("person-ui".into()),

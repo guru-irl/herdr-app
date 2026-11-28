@@ -3936,6 +3936,114 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn cell_background_opacity_blends_program_backgrounds_and_block_elements() {
+        use super::*;
+
+        struct OpacityGrid(Rc<RefCell<Grid>>);
+        impl Render for OpacityGrid {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let grid = self.0.clone();
+                div().size_full().bg(rgb(0x0000ff)).child(canvas(|_, _, _| {}, move |bounds, _, window, cx| {
+                    paint_grid(bounds, &grid, false, window, cx);
+                }).size_full())
+            }
+        }
+
+        let original = crate::settings::get();
+        let set_look = |terminal_opacity: f32, cell_opacity: Option<f32>| {
+            let mut look = serde_json::json!({
+                "colors": { "background": "#000000", "ansi0": "#ff0000", "ansi1": "#00ff00", "selection": "#ffff00" },
+                "terminal_opacity": terminal_opacity,
+                "font_size": 24,
+            });
+            if let Some(opacity) = cell_opacity {
+                look["cell_background_opacity"] = serde_json::json!(opacity);
+            }
+            let look = serde_json::from_value(look).unwrap();
+            crate::settings::set(crate::settings::Settings::compose(&crate::settings::Person::default(), &look, true));
+        };
+        set_look(0.0, None);
+        let platform = Arc::new(gpui_wgpu::CosmicTextSystem::new_without_system_fonts(crate::settings::DEFAULT_FONT));
+        TextSystem::new(platform.clone()).add_fonts(vec![
+            std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf")),
+        ]).unwrap();
+        let mut cx = HeadlessAppContext::with_platform(platform, Arc::new(()), gpui_platform::current_headless_renderer);
+        let window = cx.open_window(size(px(190.), px(70.)), |window, cx| {
+            let view = cx.new(|cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (10, 1), cx));
+            let grid = view.read(cx).grid.clone();
+            {
+                let mut grid = grid.borrow_mut();
+                grid.fit(10, 1, cell_size(window), window.scale_factor());
+                grid.vt.write(concat!(
+                    "\x1b[?25l\x1b[40m ",                    // ANSI palette background
+                    "\x1b[0;30m▄▀",                         // lower and upper block elements
+                    "\x1b[0;48;5;196m ",                    // 256-color background
+                    "\x1b[0;48;2;255;0;0m\x1b[X\x1b[C",    // erased truecolor background
+                    "\x1b[0;30;41;7m ",                     // reverse video: same RGB as the previous cell
+                    "\x1b[0;30mH─\x1b[0m",                  // text and a box-drawing sprite
+                ).as_bytes());
+            }
+            cx.new(|_| OpacityGrid(grid))
+        }).unwrap();
+        cx.update_window(window.into(), |view, window, cx| {
+            let view = view.downcast::<OpacityGrid>().unwrap();
+            let draw = |window: &mut Window, cx: &mut App| {
+                let _ = window.draw(cx);
+                window.render_to_image().unwrap()
+            };
+            let opaque = draw(window, cx);
+            let set = |terminal, cell| set_look(terminal, Some(cell));
+            set(0.0, 0.6);
+            let translucent = draw(window, cx);
+            set(0.4, 0.0);
+            let transparent = draw(window, cx);
+            let grid = view.read(cx).0.borrow();
+            let scale = window.scale_factor();
+            let x = |col: f32| (f32::from(grid.origin.x + grid.cell.width * col) * scale).round() as u32;
+            let y = |row: f32| (f32::from(grid.origin.y + grid.cell.height * row) * scale).round() as u32;
+            let sample = |col: f32, row: f32| translucent.get_pixel(x(col + 0.5), y(row)).0;
+            let red = [255, 0, 0, 255];
+            let blue = [0, 0, 255, 255];
+            let blend = [153, 0, 102, 255];
+            for col in [0., 3., 4.] {
+                assert_eq!(sample(col, 0.5), blend, "explicit background at column {col}");
+                assert_eq!(opaque.get_pixel(x(col + 0.5), y(0.5)).0, red, "opaque by default");
+            }
+            assert_eq!(sample(1., 0.75), blend, "bottom half block matches the background");
+            assert_eq!(sample(2., 0.25), blend, "top half block matches the background");
+            assert_eq!(sample(1., 0.25), blue, "top of bottom half block stays clear");
+            assert_eq!(sample(2., 0.75), blue, "bottom of top half block stays clear");
+            assert_eq!(sample(5., 0.5), red, "reverse video stays opaque");
+            assert_eq!(sample(8., 0.5), blue, "zero terminal_opacity stays clear");
+            let default = transparent.get_pixel(x(8.5), y(0.5)).0;
+            assert_eq!(default, [0, 0, 153, 255], "default background uses terminal_opacity");
+            assert_eq!(transparent.get_pixel(x(0.5), y(0.5)).0, default, "zero cell opacity clears the explicit background");
+            assert_eq!(transparent.get_pixel(x(1.5), y(0.75)).0, default, "zero cell opacity clears the block element");
+            for (col, kind) in [(6., "text"), (7., "box-drawing sprite")] {
+                let mut painted = false;
+                for py in y(0.)..y(1.) {
+                    for px in x(col)..x(col + 1.) {
+                        let pixel = opaque.get_pixel(px, py);
+                        painted |= pixel.0 == red;
+                        assert_eq!(translucent.get_pixel(px, py), pixel, "{kind} must not fade");
+                    }
+                }
+                assert!(painted, "fixture must draw fully opaque {kind}");
+            }
+            drop(grid);
+            set(0.0, 0.6);
+            view.read(cx).0.borrow_mut().vt.select_all();
+            let selected = draw(window, cx);
+            let grid = view.read(cx).0.borrow();
+            let x = f32::from(grid.origin.x + grid.cell.width * 4.5) * scale;
+            let y = f32::from(grid.origin.y + grid.cell.height * 0.5) * scale;
+            assert_eq!(selected.get_pixel(x as u32, y as u32).0, [255, 255, 0, 255], "selection stays opaque");
+        }).unwrap();
+        crate::settings::set((*original).clone());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn fallback_symbols_fit_their_terminal_cells_pixels() {
         use super::*;
         use std::borrow::Cow;
