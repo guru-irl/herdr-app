@@ -3977,19 +3977,19 @@ mod tests {
             std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf")),
         ]).unwrap();
         let mut cx = HeadlessAppContext::with_platform(platform, Arc::new(()), gpui_platform::current_headless_renderer);
-        let window = cx.open_window(size(px(190.), px(70.)), |window, cx| {
-            let view = cx.new(|cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (10, 1), cx));
+        let window = cx.open_window(size(px(225.), px(70.)), |window, cx| {
+            let view = cx.new(|cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (11, 1), cx));
             let grid = view.read(cx).grid.clone();
             {
                 let mut grid = grid.borrow_mut();
-                grid.fit(10, 1, cell_size(window), window.scale_factor());
+                grid.fit(11, 1, cell_size(window), window.scale_factor());
                 grid.vt.write(concat!(
                     "\x1b[?25l\x1b[40m ",                    // ANSI palette background
                     "\x1b[0;30m▄▀",                         // lower and upper block elements
                     "\x1b[0;48;5;196m ",                    // 256-color background
                     "\x1b[0;48;2;255;0;0m\x1b[X\x1b[C",    // erased truecolor background
                     "\x1b[0;30;41;7m ",                     // reverse video: same RGB as the previous cell
-                    "\x1b[0;30mH─\x1b[0m",                  // text and a box-drawing sprite
+                    "\x1b[0;30mH─ ▌█\x1b[0m",               // text, a box-drawing sprite, and non-edge blocks
                 ).as_bytes());
             }
             cx.new(|_| OpacityGrid(grid))
@@ -4028,7 +4028,7 @@ mod tests {
             assert_eq!(default, [0, 0, 153, 255], "default background uses terminal_opacity");
             assert_eq!(transparent.get_pixel(x(0.5), y(0.5)).0, default, "zero cell opacity clears the explicit background");
             assert_eq!(transparent.get_pixel(x(1.5), y(0.75)).0, default, "zero cell opacity clears the block element");
-            for (col, kind) in [(6., "text"), (7., "box-drawing sprite")] {
+            for (col, kind) in [(6., "text"), (7., "box-drawing sprite"), (9., "left half block"), (10., "full block")] {
                 let mut painted = false;
                 for py in y(0.)..y(1.) {
                     for px in x(col)..x(col + 1.) {
@@ -4047,6 +4047,90 @@ mod tests {
             let x = f32::from(grid.origin.x + grid.cell.width * 4.5) * scale;
             let y = f32::from(grid.origin.y + grid.cell.height * 0.5) * scale;
             assert_eq!(selected.get_pixel(x as u32, y as u32).0, [255, 255, 0, 255], "selection stays opaque");
+        }).unwrap();
+        crate::settings::set((*original).clone());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn cell_background_opacity_preserves_window_alpha_under_tui_cards() {
+        use super::*;
+
+        // Truecolor rows captured from a tool card and input band. Keep the
+        // background resets and the two different kinds of half block.
+        const ROWS: &str = concat!(
+            "\x1b[38;2;16;16;18m▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄\x1b[39m\r\n",
+            "\x1b[48;2;16;16;18m Read example.txt       \x1b[49m\r\n",
+            "\x1b[48;2;16;16;18m Done                   \x1b[49m\r\n",
+            "\x1b[38;2;16;16;18m▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀\x1b[39m\r\n\r\n",
+            "\x1b[38;2;130;170;255m▖\x1b[39m\x1b[38;2;16;16;18m▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄\x1b[39m\r\n",
+            "\x1b[38;2;130;170;255m▌\x1b[39m\x1b[48;2;16;16;18m Hello                 \x1b[49m\r\n",
+            "\x1b[38;2;130;170;255m▘\x1b[39m\x1b[38;2;16;16;18m▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀\x1b[39m",
+        );
+        struct GlassPane(Rc<RefCell<Grid>>);
+        impl Render for GlassPane {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let grid = self.0.clone();
+                div().size_full().bg(rgb(0x18181a).opacity(179. / 255.)).child(
+                    div().size_full().bg(rgb(0x161618).opacity(0.2)).child(
+                        canvas(|_, _, _| {}, move |bounds, _, window, cx| {
+                            paint_grid(bounds, &grid, false, window, cx);
+                        }).size_full(),
+                    ),
+                )
+            }
+        }
+
+        let original = crate::settings::get();
+        let look = serde_json::from_str(r#"{"terminal_opacity":0,"cell_background_opacity":0.6}"#).unwrap();
+        crate::settings::set(crate::settings::Settings::compose(&crate::settings::Person::default(), &look, true));
+        // Sample only solid fills and block sprites. No native window or text rasterizer is needed.
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(NoopTextSystem::new()), Arc::new(()), gpui_platform::current_headless_renderer,
+        );
+        let window = cx.open_window(size(px(270.), px(175.)), |window, cx| {
+            let view = cx.new(|cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (26, 8), cx));
+            let grid = view.read(cx).grid.clone();
+            {
+                let mut grid = grid.borrow_mut();
+                grid.fit(26, 8, size(px(8.), px(16.)), window.scale_factor());
+                grid.vt.write(b"\x1b[?25l");
+                grid.vt.write(ROWS.as_bytes());
+            }
+            cx.new(|_| GlassPane(grid))
+        }).unwrap();
+        cx.update_window(window.into(), |view, window, cx| {
+            let _ = window.draw(cx);
+            let image = window.render_to_image().unwrap();
+            let view = view.downcast::<GlassPane>().unwrap();
+            let grid = view.read(cx).0.borrow();
+            let scale = window.scale_factor();
+            let pixel = |col: f32, row: f32| {
+                let x = f32::from(grid.origin.x + grid.cell.width * col) * scale;
+                let y = f32::from(grid.origin.y + grid.cell.height * row) * scale;
+                image.get_pixel(x as u32, y as u32).0
+            };
+            // Raw readback RGB is premultiplied; allow one byte for rounding.
+            // A pane over the root has alpha 0.2 + (1 - 0.2) * 179/255.
+            // A cell over that has alpha 0.6 + (1 - 0.6) * 194/255.
+            let glass = [18u8, 18, 19, 194];
+            let fill = [17u8, 17, 18, 231];
+            let samples = [
+                (21.5, 1.5, fill, "tool card"),
+                (21.5, 6.5, fill, "input band"),
+                (21.5, 0.75, fill, "top edge"),
+                (21.5, 3.25, fill, "bottom edge"),
+                (21.5, 4.5, glass, "unpainted row"),
+                (24.5, 1.5, glass, "past background reset"),
+            ];
+            for (col, row, _, label) in samples {
+                println!("{label}: {:?}", pixel(col, row));
+            }
+            for (col, row, expected, label) in samples {
+                let got = pixel(col, row);
+                assert!(got.iter().zip(expected).all(|(g, e)| g.abs_diff(e) <= 1),
+                    "{label}: got {got:?}, expected {expected:?}");
+            }
         }).unwrap();
         crate::settings::set((*original).clone());
     }
