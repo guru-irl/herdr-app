@@ -2243,8 +2243,8 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
             match op {
                 RowOp::Bg { .. } => {}
                 RowOp::Sprite { x, text, color } => {
-                    // Block elements often form the edges of a colored cell background.
-                    let color = if matches!(text.chars().next(), Some('\u{2580}'..='\u{259f}')) {
+                    // Match horizontal half-block edges to the cell fill.
+                    let color = if matches!(text.as_str(), "▀" | "▄") {
                         color.opacity(cell_opacity)
                     } else {
                         *color
