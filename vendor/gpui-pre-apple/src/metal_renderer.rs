@@ -1644,6 +1644,11 @@ impl MetalHeadlessRenderer {
         let renderer = MetalRenderer::new_headless(instance_buffer_pool);
         Self { renderer }
     }
+
+    pub fn with_transparency(mut self) -> Self {
+        self.renderer.update_transparency(true);
+        self
+    }
 }
 
 #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
