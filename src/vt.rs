@@ -108,6 +108,8 @@ pub struct Cell {
     pub fg: Rgb,
     pub bg: Option<Rgb>,
     pub selection_bg: Option<Rgb>,
+    /// Selection and reverse-video backgrounds stay opaque, as in Ghostty.
+    pub opaque_bg: bool,
     pub bold: bool,
     pub italic: bool,
     pub faint: bool,
@@ -2002,6 +2004,7 @@ impl Vt {
                 fg,
                 bg,
                 selection_bg,
+                opaque_bg: selected || style.inverse,
                 bold: style.bold,
                 italic: style.italic,
                 faint: style.faint,
