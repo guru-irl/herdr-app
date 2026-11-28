@@ -335,7 +335,7 @@ layout's look and a block can differ:
 ```json
 { "id": "root", "type": "row", "theme": "graphite", "colors": { "accent": "#a7b4c6" },
   "font": "Geist Mono", "font_size": 15, "ui_font": "Geist",
-  "terminal_padding": [10, 6], "terminal_opacity": 1, ... }
+  "terminal_padding": [10, 6], "terminal_opacity": 1, "cell_background_opacity": 1, ... }
 ```
 
 - `theme`: `graphite`, `ink`, `moss` (dark), `paper` (light), or the name
@@ -380,8 +380,14 @@ layout's look and a block can differ:
   with a slim thumb and track. Drag the thumb or click the track to jump there.
   With little or no terminal padding, the hit lane overlays the last 8px;
   terminal columns do not change. Hidden in alternate-screen programs.
-- `terminal_opacity` (0..1): below 1, the background behind a terminal
-  (a pane frame's, the layout's gradient) shows through its text.
+- `terminal_opacity` (0..1): sets the opacity of the default terminal
+  background. Below 1, the pane frame or layout shows through it.
+- `cell_background_opacity` (default 1, clamped to 0..1): sets the opacity
+  of explicit terminal cell backgrounds in any program, including ANSI,
+  256-color, and truecolor backgrounds. As in Ghostty, selection and
+  reverse-video backgrounds stay opaque. Unlike Ghostty, Herdr also applies
+  this opacity to block elements (`U+2580` through `U+259F`, such as `▄`)
+  so the edges of a colored region can match its fill. Text glyphs are unaffected.
 - Switching layouts switches the look. The theme menu changes the shown
   layout's root `theme`.
 - Today only the root's look applies; a block's own look is coming.

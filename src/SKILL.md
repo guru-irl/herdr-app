@@ -143,6 +143,10 @@ those files or the generated guide. The app rewrites them on start.
   `terminal_scroll_speed` (default 1, 0.1..5) adjusts wheel and trackpad
   scrolling, including mouse reports. Set them in settings.json or the
   layout's look; the layout wins.
+- Set `cell_background_opacity` (default 1, clamped to 0..1) on the layout
+  root to fade explicit terminal cell backgrounds. Selection, reverse-video
+  backgrounds, and text glyphs are unaffected. Unlike Ghostty, block elements
+  such as `▄` fade too. `terminal_opacity` controls the default background.
 - Home defaults to `~/.config/herdr-app`; `HERDR_APP_HOME` selects another.
 - `worktrees.directory` in settings.json sets the shipped New worktree destination,
   e.g. `{"worktrees":{"directory":"~/Developer/worktrees"}}`. Default:
