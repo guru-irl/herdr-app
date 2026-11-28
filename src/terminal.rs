@@ -2031,7 +2031,7 @@ fn fallback_size(c: &vt::Cell, font: &Font, width: Pixels, ts: &gpui::WindowText
 
 /// One piece of a row's drawing, in cells from the row's start.
 enum RowOp {
-    Bg { from: usize, to: usize, color: Hsla, selected: bool },
+    Bg { from: usize, to: usize, color: Hsla, selected: bool, opaque: bool },
     Sprite { x: usize, text: String, color: Hsla },
     Icon { x: usize, offset: Point<Pixels>, font: FontId, glyph: GlyphId, size: Pixels, color: Hsla },
     Text { x: usize, line: ShapedLine },
@@ -2054,10 +2054,11 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
         };
         let start = x;
         let selected = row[x].selected;
-        while x < row.len() && row[x].bg == Some(bg) && row[x].selected == selected {
+        let opaque = row[x].opaque_bg;
+        while x < row.len() && row[x].bg == Some(bg) && row[x].selected == selected && row[x].opaque_bg == opaque {
             x += 1;
         }
-        ops.push(RowOp::Bg { from: start, to: x, color: hsla(bg), selected });
+        ops.push(RowOp::Bg { from: start, to: x, color: hsla(bg), selected, opaque });
     }
     let mut x = 0;
     while x < row.len() {
@@ -2232,7 +2233,9 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
     let marked = g.marked.clone();
     drop(g);
 
-    window.paint_quad(fill(bounds, hsla(frame.bg).opacity(crate::settings::get().terminal_opacity)));
+    let settings = crate::settings::get();
+    window.paint_quad(fill(bounds, hsla(frame.bg).opacity(settings.terminal_opacity)));
+    let cell_opacity = settings.cell_background_opacity;
     let at = |x: usize, y: usize| origin + point(cell.width * x as f32, cell.height * y as f32);
     // Edges round to device pixels, so cells side by side meet without seams.
     let snap_box = |b: Bounds<Pixels>| {
@@ -2278,9 +2281,10 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
     let mut selection = Vec::new();
     for (y, (_, ops, _)) in painted.iter().enumerate() {
         for op in ops {
-            if let RowOp::Bg { from, to, color, selected } = op {
+            if let RowOp::Bg { from, to, color, selected, opaque } = op {
                 let b = Bounds::new(at(*from, y), size(cell.width * (to - from) as f32, cell.height));
-                let quad = fill(snap_box(b), *color);
+                let color = if *opaque { *color } else { color.opacity(cell_opacity) };
+                let quad = fill(snap_box(b), color);
                 if *selected {
                     selection.push(quad);
                 } else {
@@ -2314,7 +2318,15 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
         for op in ops {
             match op {
                 RowOp::Bg { .. } => {}
-                RowOp::Sprite { x, text, color } => crate::sprites::paint(text, Bounds::new(at(*x, y), cell), *color, window),
+                RowOp::Sprite { x, text, color } => {
+                    // Block elements often form the edges of a colored cell background.
+                    let color = if matches!(text.chars().next(), Some('\u{2580}'..='\u{259f}')) {
+                        color.opacity(cell_opacity)
+                    } else {
+                        *color
+                    };
+                    crate::sprites::paint(text, Bounds::new(at(*x, y), cell), color, window);
+                }
                 RowOp::Icon { x, offset, font, glyph, size, color } => {
                     let _ = window.paint_glyph(at(*x, y) + *offset, *font, *glyph, *size, *color);
                 }
@@ -2580,7 +2592,7 @@ impl Render for TerminalView {
             .key_context("Terminal")
             .size_full()
             .relative()
-            // Below 1, the layout's background shows through (cells a program colors stay solid).
+            // Below 1, the layout's background shows through the default terminal color.
             .bg(hsla(vt::theme().bg).opacity(crate::settings::get().terminal_opacity))
             .on_action(cx.listener(|this, a: &herdr_shell::action::ShellAction, window, cx| {
                 if this.find_field_focused(window, cx) {
