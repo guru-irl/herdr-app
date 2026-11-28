@@ -388,8 +388,8 @@ layout's look and a block can differ:
   of explicit terminal cell backgrounds in any program, including ANSI,
   256-color, and truecolor backgrounds. As in Ghostty, selection and
   reverse-video backgrounds stay opaque. Unlike Ghostty, Herdr also applies
-  this opacity to block elements (`U+2580` through `U+259F`, such as `▄`)
-  so the edges of a colored region can match its fill. Text glyphs are unaffected.
+  this opacity to `▀` (`U+2580`) and `▄` (`U+2584`) so those edges match the
+  fill. Text and other block elements are unaffected.
 - Switching layouts switches the look. The theme menu changes the shown
   layout's root `theme`.
 - Today only the root's look applies; a block's own look is coming.

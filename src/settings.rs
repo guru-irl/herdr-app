@@ -522,7 +522,7 @@ pub struct Settings {
     pub terminal_padding: [f32; 2],
     /// 0..1: below 1, what's behind a terminal shows through.
     pub terminal_opacity: f32,
-    /// 0..1: opacity of explicit terminal backgrounds and block element sprites.
+    /// 0..1: opacity of explicit terminal backgrounds and horizontal half blocks (`▀`, `▄`).
     pub cell_background_opacity: f32,
     pub clipboard_write: bool,
     pub copy_on_select: bool,
