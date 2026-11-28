@@ -522,6 +522,8 @@ pub struct Settings {
     pub terminal_padding: [f32; 2],
     /// 0..1: below 1, what's behind a terminal shows through.
     pub terminal_opacity: f32,
+    /// 0..1: opacity of explicit terminal backgrounds and horizontal half blocks (`▀`, `▄`).
+    pub cell_background_opacity: f32,
     pub clipboard_write: bool,
     pub copy_on_select: bool,
     pub minimum_contrast: f32,
@@ -570,6 +572,7 @@ impl Default for Settings {
             pane_scrollbars: true,
             terminal_padding: [10.0, 6.0],
             terminal_opacity: 1.0,
+            cell_background_opacity: 1.0,
             clipboard_write: true,
             copy_on_select: true,
             minimum_contrast: 1.0,
@@ -614,6 +617,7 @@ impl Settings {
             pane_scrollbars: person.pane_scrollbars,
             terminal_padding: look.terminal_padding.unwrap_or(d.terminal_padding),
             terminal_opacity: look.terminal_opacity.unwrap_or(1.0).clamp(0.0, 1.0),
+            cell_background_opacity: look.cell_background_opacity.unwrap_or(d.cell_background_opacity).clamp(0.0, 1.0),
             sounds: person.sounds.clone(),
             clipboard_write: person.clipboard_write,
             copy_on_select: person.copy_on_select,
@@ -978,6 +982,23 @@ mod tests {
         assert_eq!(Settings::compose(&person, &look, true).terminal_cell_width, 0.8);
         let person = Person { terminal_cell_width: 5.0, ..default };
         assert_eq!(Settings::compose(&person, &none, true).terminal_cell_width, 2.0);
+    }
+
+    #[test]
+    fn cell_background_opacity_defaults_and_clamps_independently_of_terminal_opacity() {
+        let person = Person::default();
+        for (fields, expected) in [("", 1.0), (r#", "cell_background_opacity": 0.6"#, 0.6),
+            (r#", "cell_background_opacity": -0.5"#, 0.0), (r#", "cell_background_opacity": 1.5"#, 1.0)]
+        {
+            let root: crate::layout::Node = serde_json::from_str(&format!(
+                r#"{{"type": "row", "children": [], "terminal_opacity": 0.4{fields}}}"#
+            )).unwrap();
+            let settings = Settings::compose(&person, &root.look, true);
+            let value = serde_json::to_value(settings).unwrap();
+            assert_eq!(value["cell_background_opacity"], serde_json::json!(expected as f32), "{fields}");
+            assert_eq!(value["terminal_opacity"], serde_json::json!(0.4_f32));
+        }
+        assert!(serde_json::from_str::<crate::layout::Look>(r#"{"cell_background_opacity": "0.6"}"#).is_err());
     }
 
     #[test]

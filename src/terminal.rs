@@ -2031,7 +2031,7 @@ fn fallback_size(c: &vt::Cell, font: &Font, width: Pixels, ts: &gpui::WindowText
 
 /// One piece of a row's drawing, in cells from the row's start.
 enum RowOp {
-    Bg { from: usize, to: usize, color: Hsla, selected: bool },
+    Bg { from: usize, to: usize, color: Hsla, selected: bool, opaque: bool },
     Sprite { x: usize, text: String, color: Hsla },
     Icon { x: usize, offset: Point<Pixels>, font: FontId, glyph: GlyphId, size: Pixels, color: Hsla },
     Text { x: usize, line: ShapedLine },
@@ -2054,10 +2054,11 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
         };
         let start = x;
         let selected = row[x].selected;
-        while x < row.len() && row[x].bg == Some(bg) && row[x].selected == selected {
+        let opaque = row[x].opaque_bg;
+        while x < row.len() && row[x].bg == Some(bg) && row[x].selected == selected && row[x].opaque_bg == opaque {
             x += 1;
         }
-        ops.push(RowOp::Bg { from: start, to: x, color: hsla(bg), selected });
+        ops.push(RowOp::Bg { from: start, to: x, color: hsla(bg), selected, opaque });
     }
     let mut x = 0;
     while x < row.len() {
@@ -2232,7 +2233,9 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
     let marked = g.marked.clone();
     drop(g);
 
-    window.paint_quad(fill(bounds, hsla(frame.bg).opacity(crate::settings::get().terminal_opacity)));
+    let settings = crate::settings::get();
+    window.paint_quad(fill(bounds, hsla(frame.bg).opacity(settings.terminal_opacity)));
+    let cell_opacity = settings.cell_background_opacity;
     let at = |x: usize, y: usize| origin + point(cell.width * x as f32, cell.height * y as f32);
     // Edges round to device pixels, so cells side by side meet without seams.
     let snap_box = |b: Bounds<Pixels>| {
@@ -2278,9 +2281,10 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
     let mut selection = Vec::new();
     for (y, (_, ops, _)) in painted.iter().enumerate() {
         for op in ops {
-            if let RowOp::Bg { from, to, color, selected } = op {
+            if let RowOp::Bg { from, to, color, selected, opaque } = op {
                 let b = Bounds::new(at(*from, y), size(cell.width * (to - from) as f32, cell.height));
-                let quad = fill(snap_box(b), *color);
+                let color = if *opaque { *color } else { color.opacity(cell_opacity) };
+                let quad = fill(snap_box(b), color);
                 if *selected {
                     selection.push(quad);
                 } else {
@@ -2314,7 +2318,15 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
         for op in ops {
             match op {
                 RowOp::Bg { .. } => {}
-                RowOp::Sprite { x, text, color } => crate::sprites::paint(text, Bounds::new(at(*x, y), cell), *color, window),
+                RowOp::Sprite { x, text, color } => {
+                    // Match horizontal half-block edges to the cell fill.
+                    let color = if matches!(text.as_str(), "▀" | "▄") {
+                        color.opacity(cell_opacity)
+                    } else {
+                        *color
+                    };
+                    crate::sprites::paint(text, Bounds::new(at(*x, y), cell), color, window);
+                }
                 RowOp::Icon { x, offset, font, glyph, size, color } => {
                     let _ = window.paint_glyph(at(*x, y) + *offset, *font, *glyph, *size, *color);
                 }
@@ -2580,7 +2592,7 @@ impl Render for TerminalView {
             .key_context("Terminal")
             .size_full()
             .relative()
-            // Below 1, the layout's background shows through (cells a program colors stay solid).
+            // Below 1, the layout's background shows through the default terminal color.
             .bg(hsla(vt::theme().bg).opacity(crate::settings::get().terminal_opacity))
             .on_action(cx.listener(|this, a: &herdr_shell::action::ShellAction, window, cx| {
                 if this.find_field_focused(window, cx) {
@@ -4049,6 +4061,212 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cell_background_opacity_blends_program_backgrounds_and_block_elements() {
+        use super::*;
+
+        struct OpacityGrid(Rc<RefCell<Grid>>);
+        impl Render for OpacityGrid {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let grid = self.0.clone();
+                div().size_full().bg(rgb(0x0000ff)).child(canvas(|_, _, _| {}, move |bounds, _, window, cx| {
+                    paint_grid(bounds, &grid, false, window, cx);
+                }).size_full())
+            }
+        }
+
+        let original = crate::settings::get();
+        let set_look = |terminal_opacity: f32, cell_opacity: Option<f32>| {
+            let mut look = serde_json::json!({
+                "colors": { "background": "#000000", "ansi0": "#ff0000", "ansi1": "#00ff00", "selection": "#ffff00" },
+                "terminal_opacity": terminal_opacity,
+                "font_size": 24,
+            });
+            if let Some(opacity) = cell_opacity {
+                look["cell_background_opacity"] = serde_json::json!(opacity);
+            }
+            let look = serde_json::from_value(look).unwrap();
+            crate::settings::set(crate::settings::Settings::compose(&crate::settings::Person::default(), &look, true));
+        };
+        set_look(0.0, None);
+        let platform = Arc::new(gpui_wgpu::CosmicTextSystem::new_without_system_fonts(crate::settings::DEFAULT_FONT));
+        TextSystem::new(platform.clone()).add_fonts(vec![
+            std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf")),
+        ]).unwrap();
+        let mut cx = HeadlessAppContext::with_platform(platform, Arc::new(()), gpui_platform::current_headless_renderer);
+        let window = cx.open_window(size(px(225.), px(70.)), |window, cx| {
+            let view = cx.new(|cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (11, 1), cx));
+            let grid = view.read(cx).grid.clone();
+            {
+                let mut grid = grid.borrow_mut();
+                grid.fit(11, 1, cell_size(window), window.scale_factor());
+                grid.vt.write(concat!(
+                    "\x1b[?25l\x1b[40m ",                    // ANSI palette background
+                    "\x1b[0;30m▄▀",                         // lower and upper block elements
+                    "\x1b[0;48;5;196m ",                    // 256-color background
+                    "\x1b[0;48;2;255;0;0m\x1b[X\x1b[C",    // erased truecolor background
+                    "\x1b[0;30;41;7m ",                     // reverse video: same RGB as the previous cell
+                    "\x1b[0;30mH─ ▌█\x1b[0m",               // text, a box-drawing sprite, and non-edge blocks
+                ).as_bytes());
+            }
+            cx.new(|_| OpacityGrid(grid))
+        }).unwrap();
+        cx.update_window(window.into(), |view, window, cx| {
+            let view = view.downcast::<OpacityGrid>().unwrap();
+            let draw = |window: &mut Window, cx: &mut App| {
+                let _ = window.draw(cx);
+                window.render_to_image().unwrap()
+            };
+            let opaque = draw(window, cx);
+            let set = |terminal, cell| set_look(terminal, Some(cell));
+            set(0.0, 0.6);
+            let translucent = draw(window, cx);
+            set(0.4, 0.0);
+            let transparent = draw(window, cx);
+            let grid = view.read(cx).0.borrow();
+            let scale = window.scale_factor();
+            let x = |col: f32| (f32::from(grid.origin.x + grid.cell.width * col) * scale).round() as u32;
+            let y = |row: f32| (f32::from(grid.origin.y + grid.cell.height * row) * scale).round() as u32;
+            let sample = |col: f32, row: f32| translucent.get_pixel(x(col + 0.5), y(row)).0;
+            let red = [255, 0, 0, 255];
+            let blue = [0, 0, 255, 255];
+            let blend = [153, 0, 102, 255];
+            for col in [0., 3., 4.] {
+                assert_eq!(sample(col, 0.5), blend, "explicit background at column {col}");
+                assert_eq!(opaque.get_pixel(x(col + 0.5), y(0.5)).0, red, "opaque by default");
+            }
+            assert_eq!(sample(1., 0.75), blend, "bottom half block matches the background");
+            assert_eq!(sample(2., 0.25), blend, "top half block matches the background");
+            assert_eq!(sample(1., 0.25), blue, "top of bottom half block stays clear");
+            assert_eq!(sample(2., 0.75), blue, "bottom of top half block stays clear");
+            assert_eq!(sample(5., 0.5), red, "reverse video stays opaque");
+            assert_eq!(sample(8., 0.5), blue, "zero terminal_opacity stays clear");
+            let default = transparent.get_pixel(x(8.5), y(0.5)).0;
+            assert_eq!(default, [0, 0, 153, 255], "default background uses terminal_opacity");
+            assert_eq!(transparent.get_pixel(x(0.5), y(0.5)).0, default, "zero cell opacity clears the explicit background");
+            assert_eq!(transparent.get_pixel(x(1.5), y(0.75)).0, default, "zero cell opacity clears the block element");
+            for (col, kind) in [(6., "text"), (7., "box-drawing sprite"), (9., "left half block"), (10., "full block")] {
+                let mut painted = false;
+                for py in y(0.)..y(1.) {
+                    for px in x(col)..x(col + 1.) {
+                        let pixel = opaque.get_pixel(px, py);
+                        painted |= pixel.0 == red;
+                        assert_eq!(translucent.get_pixel(px, py), pixel, "{kind} must not fade");
+                    }
+                }
+                assert!(painted, "fixture must draw fully opaque {kind}");
+            }
+            drop(grid);
+            set(0.0, 0.6);
+            view.read(cx).0.borrow_mut().vt.select_all();
+            let selected = draw(window, cx);
+            let grid = view.read(cx).0.borrow();
+            let x = f32::from(grid.origin.x + grid.cell.width * 4.5) * scale;
+            let y = f32::from(grid.origin.y + grid.cell.height * 0.5) * scale;
+            assert_eq!(selected.get_pixel(x as u32, y as u32).0, [255, 255, 0, 255], "selection stays opaque");
+        }).unwrap();
+        crate::settings::set((*original).clone());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn cell_background_opacity_preserves_window_alpha_under_tui_cards() {
+        use super::*;
+
+        // Truecolor rows captured from a tool card and input band. Keep the
+        // background resets and the two different kinds of half block.
+        const ROWS: &str = concat!(
+            "\x1b[38;2;16;16;18m▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄\x1b[39m\r\n",
+            "\x1b[48;2;16;16;18m Read example.txt       \x1b[49m\r\n",
+            "\x1b[48;2;16;16;18m Done                   \x1b[49m\r\n",
+            "\x1b[38;2;16;16;18m▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀\x1b[39m\r\n\r\n",
+            "\x1b[38;2;130;170;255m▖\x1b[39m\x1b[38;2;16;16;18m▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄\x1b[39m\r\n",
+            "\x1b[38;2;130;170;255m▌\x1b[39m\x1b[48;2;16;16;18m Hello                 \x1b[49m\r\n",
+            "\x1b[38;2;130;170;255m▘\x1b[39m\x1b[38;2;16;16;18m▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀\x1b[39m\r\n",
+            "\x1b[38;2;130;170;255m█\x1b[39m",
+        );
+        struct GlassPane(Rc<RefCell<Grid>>);
+        impl Render for GlassPane {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let grid = self.0.clone();
+                div().size_full().bg(rgb(0x18181a).opacity(179. / 255.)).child(
+                    div().size_full().bg(rgb(0x161618).opacity(0.2)).child(
+                        canvas(|_, _, _| {}, move |bounds, _, window, cx| {
+                            paint_grid(bounds, &grid, false, window, cx);
+                        }).size_full(),
+                    ),
+                )
+            }
+        }
+
+        let original = crate::settings::get();
+        let look = serde_json::from_str(r#"{"terminal_opacity":0,"cell_background_opacity":0.6}"#).unwrap();
+        crate::settings::set(crate::settings::Settings::compose(&crate::settings::Person::default(), &look, true));
+        // Sample only solid fills and block sprites. No native window or text rasterizer is needed.
+        #[cfg(target_os = "macos")]
+        let renderer = || Ok(Some(Box::new(
+            gpui_macos::metal_renderer::MetalHeadlessRenderer::new().with_transparency(),
+        ) as Box<dyn PlatformHeadlessRenderer>));
+        #[cfg(target_os = "linux")]
+        let renderer = gpui_platform::current_headless_renderer;
+        let mut cx = HeadlessAppContext::with_platform(Arc::new(NoopTextSystem::new()), Arc::new(()), renderer);
+        let window = cx.open_window(size(px(270.), px(175.)), |window, cx| {
+            let view = cx.new(|cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (26, 9), cx));
+            let grid = view.read(cx).grid.clone();
+            {
+                let mut grid = grid.borrow_mut();
+                grid.fit(26, 9, size(px(8.), px(16.)), window.scale_factor());
+                grid.vt.write(b"\x1b[?25l");
+                grid.vt.write(ROWS.as_bytes());
+            }
+            cx.new(|_| GlassPane(grid))
+        }).unwrap();
+        cx.update_window(window.into(), |view, window, cx| {
+            let _ = window.draw(cx);
+            let image = window.render_to_image().unwrap();
+            let view = view.downcast::<GlassPane>().unwrap();
+            let grid = view.read(cx).0.borrow();
+            let scale = window.scale_factor();
+            let pixel = |col: f32, row: f32| {
+                let x = f32::from(grid.origin.x + grid.cell.width * col) * scale;
+                let y = f32::from(grid.origin.y + grid.cell.height * row) * scale;
+                image.get_pixel(x as u32, y as u32).0
+            };
+            // Raw readback RGB is premultiplied; allow one byte for rounding.
+            // A pane over the root has alpha 0.2 + (1 - 0.2) * 179/255.
+            // A cell over that has alpha 0.6 + (1 - 0.6) * 194/255.
+            // Linux's headless renderer clears to opaque black, so check the
+            // same RGB but expect opaque alpha there.
+            let alpha = |value| if cfg!(target_os = "macos") { value } else { 255 };
+            let glass = [18, 18, 19, alpha(194)];
+            let fill = [17, 17, 18, alpha(231)];
+            let accent = [130, 170, 255, 255];
+            let samples = [
+                (21.5, 1.5, fill, "tool card"),
+                (21.5, 6.5, fill, "input band"),
+                (21.5, 0.75, fill, "top edge"),
+                (21.5, 3.25, fill, "bottom edge"),
+                (21.5, 4.5, glass, "unpainted row"),
+                (24.5, 1.5, glass, "past background reset"),
+                (0.25, 5.75, accent, "lower-left quadrant"),
+                (0.25, 6.5, accent, "left half block"),
+                (0.25, 7.25, accent, "upper-left quadrant"),
+                (0.5, 8.5, accent, "full block"),
+            ];
+            let mut mismatches = Vec::new();
+            for (col, row, expected, label) in samples {
+                let got = pixel(col, row);
+                println!("{label}: {got:?}");
+                if got.iter().zip(expected).any(|(g, e)| g.abs_diff(e) > 1) {
+                    mismatches.push(format!("{label}: got {got:?}, expected {expected:?}"));
+                }
+            }
+            assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+        }).unwrap();
+        crate::settings::set((*original).clone());
     }
 
     #[cfg(target_os = "linux")]
