@@ -79,45 +79,25 @@ fn readable(fg: Rgb, bg: Rgb, minimum: f32) -> Rgb {
     if contrast(light, bg) >= contrast(dark, bg) { light } else { dark }
 }
 
-/// A resolved cell color. Only indexed colors can have theme opacity.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct CellColor {
-    pub rgb: Rgb,
-    pub alpha: u8,
-}
-
-impl From<Rgb> for CellColor {
-    fn from(rgb: Rgb) -> Self {
-        Self { rgb, alpha: 255 }
-    }
-}
-
-impl Default for CellColor {
-    fn default() -> Self {
-        Rgb::default().into()
-    }
-}
-
 #[derive(Clone, PartialEq)]
 pub struct Theme {
     pub fg: Rgb,
     pub bg: Rgb,
     pub cursor: Rgb,
     pub selection_bg: Rgb,
-    pub palette16: [CellColor; 16],
+    pub palette16: [Rgb; 16],
     pub minimum_contrast: f32,
 }
 
-/// Terminal colors from the active theme and layout overrides.
+/// The terminal colors from settings.json's theme.
 pub fn theme() -> Theme {
-    use crate::settings::{parse_hex_channels, rgb};
+    use crate::settings::rgb;
     let t = crate::settings::theme();
-    let value = |k: &str| t.get(k).map(String::as_str).unwrap_or("#ff00ff");
-    let get = |k| rgb(value(k));
-    let palette16 = std::array::from_fn(|i| {
-        let v = value(&format!("ansi{i}"));
-        parse_hex_channels(v).map_or_else(|| rgb(v).into(), |(rgb, alpha)| CellColor { rgb, alpha })
-    });
+    let get = |k: &str| rgb(t.get(k).map(String::as_str).unwrap_or("#ff00ff"));
+    let mut palette16 = [Rgb::default(); 16];
+    for (i, c) in palette16.iter_mut().enumerate() {
+        *c = get(&format!("ansi{i}"));
+    }
     Theme { fg: get("terminal_foreground"), bg: get("background"), cursor: get("cursor"), selection_bg: get("selection"), palette16, minimum_contrast: crate::settings::get().minimum_contrast }
 }
 
@@ -125,8 +105,8 @@ pub fn theme() -> Theme {
 pub struct Cell {
     /// Empty for blank cells and for the tail half of a wide character.
     pub text: String,
-    pub fg: CellColor,
-    pub bg: Option<CellColor>,
+    pub fg: Rgb,
+    pub bg: Option<Rgb>,
     pub selected: bool,
     pub bold: bool,
     pub italic: bool,
@@ -831,8 +811,8 @@ impl Vt {
         let t = &self.theme;
         let (fg, bg, cur) = (c(t.fg), c(t.bg), c(t.cursor));
         let mut palette = self.base_palette;
-        for (i, color) in t.palette16.iter().enumerate() {
-            palette[i] = c(color.rgb);
+        for (i, rgb) in t.palette16.iter().enumerate() {
+            palette[i] = c(*rgb);
         }
         unsafe {
             ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &fg as *const _ as *const c_void);
@@ -842,25 +822,6 @@ impl Vt {
         }
     }
 
-    fn palette_color(&self, palette: &[GhosttyColorRgb; 256], index: u8) -> CellColor {
-        let index = usize::from(index);
-        // Ghostty owns the current RGB (programs can change it with OSC 4).
-        // The layout owns the opacity of each ANSI slot.
-        CellColor {
-            rgb: palette[index].into(),
-            alpha: self.theme.palette16.get(index).map_or(255, |c| c.alpha),
-        }
-    }
-
-    fn style_color(&self, color: GhosttyStyleColor, palette: &[GhosttyColorRgb; 256]) -> Option<CellColor> {
-        unsafe {
-            match color.tag {
-                GHOSTTY_STYLE_COLOR_PALETTE => Some(self.palette_color(palette, color.value.palette)),
-                GHOSTTY_STYLE_COLOR_RGB => Some(Rgb::from(color.value.rgb).into()),
-                _ => None,
-            }
-        }
-    }
 
     /// What the terminal wants to say back to the program since the last call.
     pub fn take_replies(&mut self) -> Vec<u8> {
@@ -1790,7 +1751,6 @@ impl Vt {
             for x in [c.background, c.foreground].into_iter().chain(c.palette).chain(c.cursor_has_value.then_some(c.cursor)) {
                 rgb(&mut h, x);
             }
-            std::hash::Hash::hash(&self.theme.palette16.map(|c| c.alpha), &mut h);
             let colors = std::hash::Hasher::finish(&h);
             let mut generation = 0u64;
             let mut g: GhosttyKittyGraphics = std::ptr::null_mut();
@@ -1900,31 +1860,27 @@ impl Vt {
             let mut style = GhosttyStyle { size: std::mem::size_of::<GhosttyStyle>(), ..Default::default() };
             ghostty_render_state_row_cells_get(c, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &mut style as *mut _ as *mut c_void);
 
-            let mut fg = self.style_color(style.fg_color, palette).unwrap_or_else(|| fg_default.into());
-            // Erased cells can store their background on the raw cell rather
-            // than in the style. Keep its palette index before resolving RGB.
-            let mut tag = GHOSTTY_CELL_CONTENT_CODEPOINT;
-            ghostty_cell_get(raw, GHOSTTY_CELL_DATA_CONTENT_TAG, &mut tag as *mut _ as *mut c_void);
-            let mut bg = match tag {
-                GHOSTTY_CELL_CONTENT_BG_COLOR_PALETTE => {
-                    let mut index: GhosttyColorPaletteIndex = 0;
-                    ghostty_cell_get(raw, GHOSTTY_CELL_DATA_COLOR_PALETTE, &mut index as *mut _ as *mut c_void);
-                    Some(self.palette_color(palette, index))
-                }
-                GHOSTTY_CELL_CONTENT_BG_COLOR_RGB => {
-                    let mut rgb = GhosttyColorRgb::default();
-                    ghostty_cell_get(raw, GHOSTTY_CELL_DATA_COLOR_RGB, &mut rgb as *mut _ as *mut c_void);
-                    Some(Rgb::from(rgb).into())
-                }
-                _ => self.style_color(style.bg_color, palette),
+            let mut fg = GhosttyColorRgb::default();
+            let fg = if ghostty_render_state_row_cells_get(c, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR, &mut fg as *mut _ as *mut c_void)
+                == GHOSTTY_SUCCESS
+            {
+                Rgb::from(fg)
+            } else {
+                fg_default
             };
+            let mut bg = GhosttyColorRgb::default();
+            let bg = (ghostty_render_state_row_cells_get(c, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR, &mut bg as *mut _ as *mut c_void)
+                == GHOSTTY_SUCCESS)
+                .then(|| Rgb::from(bg));
+
+            let (mut fg, mut bg) = (fg, bg);
             if style.inverse {
-                let new_fg = bg.unwrap_or_else(|| self.theme.bg.into());
+                let new_fg = bg.unwrap_or(self.theme.bg);
                 bg = Some(fg);
                 fg = new_fg;
             }
             if selected {
-                bg = Some(self.theme.selection_bg.into());
+                bg = Some(self.theme.selection_bg);
             }
             let mut text = String::new();
             if wide != GHOSTTY_CELL_WIDE_SPACER_TAIL && wide != GHOSTTY_CELL_WIDE_SPACER_HEAD && !style.invisible {
@@ -1945,7 +1901,7 @@ impl Vt {
 
             // Contrast adjustment is opt-in; graphics always keep their colors.
             if self.theme.minimum_contrast > 1.0 && !preserves_graphics_color(&text) {
-                fg.rgb = readable(fg.rgb, bg.map_or(self.theme.bg, |c| c.rgb), self.theme.minimum_contrast);
+                fg = readable(fg, bg.unwrap_or(self.theme.bg), self.theme.minimum_contrast);
             }
 
             let underline = match style.underline as GhosttySgrUnderline {
@@ -2299,9 +2255,9 @@ mod tests {
         vt.adjust_selection("right").unwrap();
         assert_eq!(vt.selection_text().as_deref(), Some("se"));
         let frame = vt.frame();
-        assert_eq!(frame.rows[1][0].bg, Some(theme().selection_bg.into()));
-        assert_eq!(frame.rows[1][1].bg, Some(theme().selection_bg.into()));
-        assert_ne!(frame.rows[1][2].bg, Some(theme().selection_bg.into()));
+        assert_eq!(frame.rows[1][0].bg, Some(theme().selection_bg));
+        assert_eq!(frame.rows[1][1].bg, Some(theme().selection_bg));
+        assert_ne!(frame.rows[1][2].bg, Some(theme().selection_bg));
         let selected = vt.selection_positions();
         assert!(vt.select_at(Some(CellPosition { row: 100, col: 0 }), None, "cell").is_err());
         assert!(vt.select_at(at, None, "invalid").is_err());
@@ -2509,7 +2465,7 @@ mod tests {
         let original = theme();
         assert_eq!(original.minimum_contrast, 1.0);
         vt.write(b"\x1b[38;2;215;153;33;48;2;104;157;106m XX  \x1b[0m\r\n\x1b[38;5;178;48;5;72m XX  \x1b[0m\r\n\x1b[33;46m XX  \x1b[0m");
-        let expected = [Rgb(215, 153, 33).into(), Rgb(215, 175, 0).into(), original.palette16[3]];
+        let expected = [Rgb(215, 153, 33), Rgb(215, 175, 0), original.palette16[3]];
         let before = vt.frame();
         for (row, fg) in before.rows.iter().zip(expected) {
             assert_eq!(row[1].fg, fg);
@@ -2531,7 +2487,7 @@ mod tests {
     fn graphics_keep_low_contrast_colors_in_frames() {
         let mut vt = Vt::new(8, 2);
         vt.set_theme(Theme { minimum_contrast: 1.6, ..theme() });
-        let fg = CellColor::from(Rgb(30, 31, 40));
+        let fg = Rgb(30, 31, 40);
         for code in (0x2500..=0x259f).chain(0xe0b0..=0xe0d7).chain(0x1fb00..=0x1fbff).chain(0x1cc00..=0x1cebf).chain([0x23fa]) {
             let ch = char::from_u32(code).unwrap();
             vt.write(format!("\x1b[H\x1b[38;2;30;31;40;48;2;32;33;42m{ch}X").as_bytes());
@@ -2574,7 +2530,7 @@ mod tests {
     fn a_selection_shown_while_dragging_matches_the_rows_it_covers() {
         let mut vt = Vt::new(20, 6);
         vt.write(b"aaaa\r\nbbbb\r\ncccc\r\ndddd\r\neeee\r\n");
-        let highlighted = |f: &Frame| f.rows.iter().map(|r| r.iter().any(|c| c.bg == Some(theme().selection_bg.into()))).collect::<Vec<_>>();
+        let highlighted = |f: &Frame| f.rows.iter().map(|r| r.iter().any(|c| c.bg == Some(theme().selection_bg))).collect::<Vec<_>>();
         vt.frame();
         vt.select(Select::Press, 0, 0, 1.0, 5.0, 10.0, 20.0);
         for row in 1..5 {
@@ -2844,7 +2800,7 @@ mod tests {
         virtual_image(&mut vt, 263, 0);
         let mut theme = vt.theme.clone();
         theme.minimum_contrast = 21.0;
-        theme.palette16[7] = Rgb(255, 0, 0).into();
+        theme.palette16[7] = Rgb(255, 0, 0);
         vt.set_theme(theme);
         vt.write(b"\x1b[38;2;2;3;4;58;2;5;6;7m");
         vt.write(placeholder(1, 2, Some(1)).as_bytes());
@@ -2897,8 +2853,8 @@ mod tests {
         vt.write(b"\x1b[4:3m\x1b[58:2::255:0:0ma\x1b[58;2;0;255;0mb\x1b[58:5:196mc\x1b[58;5;1md\x1b[59me\x1b[24m\x1b[58:2::255:0:0mf\x1b[0m");
         let frame = vt.frame();
         let colors: Vec<_> = frame.rows[1][..6].iter().map(|c| c.underline_color).collect();
-        assert_eq!(colors, [Some(Rgb(255, 0, 0)), Some(Rgb(0, 255, 0)), Some(Rgb(255, 0, 0)), Some(theme().palette16[1].rgb), None, None]);
-        assert!(frame.rows[1][..5].iter().all(|c| c.underline == Some(Underline::Curly) && c.fg == Rgb(1, 2, 3).into()));
+        assert_eq!(colors, [Some(Rgb(255, 0, 0)), Some(Rgb(0, 255, 0)), Some(Rgb(255, 0, 0)), Some(theme().palette16[1]), None, None]);
+        assert!(frame.rows[1][..5].iter().all(|c| c.underline == Some(Underline::Curly) && c.fg == Rgb(1, 2, 3)));
         assert_eq!(frame.rows[1][5].underline, None);
 
         // Reverse video swaps the text's colors, not the underline's.

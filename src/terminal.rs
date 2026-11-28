@@ -2057,7 +2057,7 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
         while x < row.len() && row[x].bg == Some(bg) && row[x].selected == selected {
             x += 1;
         }
-        ops.push(RowOp::Bg { from: start, to: x, color: cell_hsla(bg), selected });
+        ops.push(RowOp::Bg { from: start, to: x, color: hsla(bg), selected });
     }
     let mut x = 0;
     while x < row.len() {
@@ -2141,17 +2141,9 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
     ops
 }
 
-fn cell_hsla(color: vt::CellColor) -> Hsla {
-    hsla(color.rgb).opacity(color.alpha as f32 / 255.0)
-}
-
-fn faint_opacity(faint: bool) -> f32 {
-    if faint { 0.6 } else { 1.0 }
-}
-
 /// A cell's text color, dimmed when faint.
 fn cell_color(c: &vt::Cell) -> Hsla {
-    cell_hsla(c.fg).opacity(faint_opacity(c.faint))
+    hsla(c.fg).opacity(if c.faint { 0.6 } else { 1.0 })
 }
 
 /// A row's underlines and strikethroughs, from its cells alone, so sprites,
@@ -2166,7 +2158,7 @@ fn row_decorations(row: &[vt::Cell], ops: &mut Vec<RowOp>) {
             continue;
         }
         let color = cell_color(c);
-        let underline = c.underline.map(|s| (s, c.underline_color.map_or(color, |u| hsla(u).opacity(faint_opacity(c.faint)))));
+        let underline = c.underline.map(|s| (s, c.underline_color.map_or(color, |u| hsla(u).opacity(color.a))));
         let strike = c.strike.then_some(color);
         match ops.last_mut() {
             Some(RowOp::Decoration { to, underline: u, strike: s, .. }) if *to == start && *u == underline && *s == strike => *to = x,
@@ -2385,7 +2377,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
 
     for &(y, x0, x1) in &link_spans {
         let Some(row) = frame.rows.get(y as usize) else { continue };
-        let color = row.get(x0 as usize).map_or(hsla(vt::theme().fg), |c| cell_hsla(c.fg));
+        let color = row.get(x0 as usize).map_or(hsla(vt::theme().fg), |c| hsla(c.fg));
         let (x0, x1) = (x0 as usize, (x1 as usize + 1).min(row.len()));
         let line = Bounds::new(at(x0, y as usize) + point(px(0.0), metrics.underline), size(cell.width * (x1 - x0) as f32, metrics.underline_thickness));
         window.paint_quad(fill(snap_box(line), color));
@@ -4167,119 +4159,6 @@ mod tests {
         crate::settings::set((*original).clone());
     }
 
-    #[gpui::test]
-    fn palette_opacity_follows_cell_colors_when_the_layout_changes(cx: &mut gpui::TestAppContext) {
-        use super::*;
-
-        let original = crate::settings::get();
-        let person = crate::settings::Person::default();
-        let look = |ansi0: &str| crate::layout::Look {
-            colors: Some([("ansi0".into(), ansi0.into()), ("ansi1".into(), "#00ff00".into())].into()),
-            ..Default::default()
-        };
-        crate::settings::set(crate::settings::Settings::compose(&person, &look("#ff0000"), true));
-        let mut vt = vt::Vt::new(8, 2);
-        vt.write(concat!(
-            "\x1b[30;40m▄",                            // indexed foreground and styled background
-            "\x1b[31;41m▄",                            // opaque palette override
-            "\x1b[38;2;255;0;0;48;2;255;0;0m▄",        // same RGB, not indexed
-            "\x1b[0;40m\x1b[X\x1b[C",                 // erased cell with indexed background
-            "\x1b[0;31;40;7m▄",                        // inverse swaps the colors and their opacity
-        ).as_bytes());
-
-        let window = cx.add_window(|_, _| Empty);
-        window.update(cx, |_, window, _| {
-            let check = |vt: &mut vt::Vt, window: &mut Window, alpha| {
-                let frame = vt.frame();
-                let ops = row_ops(&frame.rows[0], size(px(8.), px(16.)), None, window);
-                let bg = |x| ops.iter().find_map(|op| match op {
-                    RowOp::Bg { from, to, color, .. } if (*from..*to).contains(&x) => Some(*color),
-                    _ => None,
-                });
-                let fg = |x| ops.iter().find_map(|op| match op {
-                    RowOp::Sprite { x: col, color, .. } if *col == x => Some(*color),
-                    _ => None,
-                });
-                let red = hsla(vt::Rgb(255, 0, 0));
-                let green = hsla(vt::Rgb(0, 255, 0));
-                let transparent_red = red.opacity(alpha);
-                assert_eq!(fg(0), Some(transparent_red), "indexed foreground");
-                assert_eq!(bg(0), Some(transparent_red), "indexed background");
-                assert_eq!((fg(1), bg(1)), (Some(green), Some(green)), "six-digit override");
-                assert_eq!((fg(2), bg(2)), (Some(red), Some(red)), "truecolor stays opaque");
-                assert_eq!(bg(3), Some(transparent_red), "erased indexed background");
-                assert_eq!((fg(4), bg(4)), (Some(transparent_red), Some(green)), "inverse cell");
-                assert_eq!(bg(5), None, "no explicit background");
-            };
-            check(&mut vt, window, 1.0);
-            for (color, alpha) in [("#ff000080", 128.0 / 255.0), ("#ff000000", 0.0), ("#ff0000", 1.0)] {
-                crate::settings::set(crate::settings::Settings::compose(&person, &look(color), true));
-                vt.set_theme(vt::theme());
-                check(&mut vt, window, alpha);
-            }
-        }).unwrap();
-        crate::settings::set((*original).clone());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn translucent_palette_background_and_half_blocks_blend_to_the_same_color() {
-        use super::*;
-
-        struct PaletteGrid(Rc<RefCell<Grid>>);
-        impl Render for PaletteGrid {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                let grid = self.0.clone();
-                div().size_full().bg(rgb(0x0000ff)).child(canvas(|_, _, _| {}, move |bounds, _, window, cx| {
-                    paint_grid(bounds, &grid, false, window, cx);
-                }).size_full())
-            }
-        }
-
-        let original = crate::settings::get();
-        let look: crate::layout::Look = serde_json::from_str(r##"{
-            "colors": { "ansi0": "#ff000080" }, "terminal_opacity": 0
-        }"##).unwrap();
-        crate::settings::set(crate::settings::Settings::compose(&crate::settings::Person::default(), &look, true));
-        let platform = Arc::new(gpui_wgpu::CosmicTextSystem::new_without_system_fonts(crate::settings::DEFAULT_FONT));
-        TextSystem::new(platform.clone()).add_fonts(vec![
-            std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf")),
-        ]).unwrap();
-        let mut cx = HeadlessAppContext::with_platform(platform, Arc::new(()), gpui_platform::current_headless_renderer);
-        let window = cx.open_window(size(px(100.), px(70.)), |window, cx| {
-            let view = cx.new(|cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (6, 1), cx));
-            let grid = view.read(cx).grid.clone();
-            {
-                let mut grid = grid.borrow_mut();
-                grid.fit(6, 1, size(px(9.), px(18.)), window.scale_factor());
-                grid.vt.write("\x1b[?25l\x1b[40m \x1b[0;30m▄▀\x1b[0;48;2;255;0;0m \x1b[0m".as_bytes());
-            }
-            cx.new(|_| PaletteGrid(grid))
-        }).unwrap();
-        cx.update_window(window.into(), |view, window, cx| {
-            let _ = window.draw(cx);
-            let image = window.render_to_image().unwrap();
-            let view = view.downcast::<PaletteGrid>().unwrap();
-            let grid = view.read(cx).0.borrow();
-            let scale = window.scale_factor();
-            let pixel = |col: f32, row: f32| {
-                let x = f32::from(grid.origin.x + grid.cell.width * (col + 0.5)) * scale;
-                let y = f32::from(grid.origin.y + grid.cell.height * row) * scale;
-                image.get_pixel(x as u32, y as u32).0
-            };
-            let body = pixel(0., 0.5);
-            assert_eq!(body, [128, 0, 127, 255], "red at alpha 0x80 over blue");
-            assert_eq!(pixel(1., 0.75), body, "bottom half block matches the background");
-            assert_eq!(pixel(2., 0.25), body, "top half block matches the background");
-            let blue = [0, 0, 255, 255];
-            assert_eq!(pixel(1., 0.25), blue, "top of bottom half block stays clear");
-            assert_eq!(pixel(2., 0.75), blue, "bottom of top half block stays clear");
-            assert_eq!(pixel(3., 0.5), [255, 0, 0, 255], "matching truecolor is opaque");
-            assert_eq!(pixel(4., 0.5), blue, "default background follows terminal_opacity");
-        }).unwrap();
-        crate::settings::set((*original).clone());
-    }
-
     #[cfg(target_os = "linux")]
     #[test]
     fn kitty_images_stack_with_cell_backgrounds_and_glyphs_by_z() {
@@ -4368,9 +4247,9 @@ mod tests {
                         let cell = cell_size(window);
                         for (y, text) in ["🕹", "🖥", "🌡", "🕹\u{fe0f}", "🖥\u{fe0f}", "🌡\u{fe0f}", "M"].iter().enumerate() {
                             let wide = text.contains('\u{fe0f}');
-                            let mut row = vec![vt::Cell { text: text.to_string(), wide, fg: vt::Rgb(255, 0, 0).into(), ..Default::default() }];
+                            let mut row = vec![vt::Cell { text: text.to_string(), wide, fg: vt::Rgb(255, 0, 0), ..Default::default() }];
                             if wide { row.push(vt::Cell::default()); }
-                            row.push(vt::Cell { text: "a".into(), fg: vt::Rgb(255, 255, 255).into(), ..Default::default() });
+                            row.push(vt::Cell { text: "a".into(), fg: vt::Rgb(255, 255, 255), ..Default::default() });
                             for op in row_ops(&row, cell, None, window) {
                                 if let RowOp::Text { x, line } = op {
                                     line.paint(point(px(4.) + cell.width * x as f32, cell.height * y as f32), cell.height, TextAlign::Left, None, window, cx).unwrap();
@@ -4480,7 +4359,7 @@ mod tests {
         let window = cx.add_window(|_, _| Empty);
         window.update(cx, |_, window, _| {
             let (fg, red, blue) = (Rgb(200, 200, 200), Rgb(255, 0, 0), Rgb(0, 0, 255));
-            let cell = |text: &str, underline, underline_color| vt::Cell { text: text.into(), fg: fg.into(), underline, underline_color, ..Default::default() };
+            let cell = |text: &str, underline, underline_color| vt::Cell { text: text.into(), fg, underline, underline_color, ..Default::default() };
             let decorations = |row: &[vt::Cell], window: &mut Window| -> Vec<_> {
                 row_ops(row, size(px(8.), px(16.)), None, window).iter().filter_map(|op| match op {
                     RowOp::Decoration { from, to, underline, strike } => Some((*from, *to, *underline, *strike)),
@@ -4504,7 +4383,7 @@ mod tests {
             let faint = vt::Cell { faint: true, ..struck(cell("a", Some(Underline::Dotted), Some(red))) };
             assert_eq!(decorations(&[faint], window), vec![(0, 1, Some((Underline::Dotted, hsla(red).opacity(0.6))), Some(hsla(fg).opacity(0.6)))]);
             // Another text color joins an underline that has its own color, but not a strikethrough.
-            let row = [cell("a", Some(Underline::Single), Some(red)), vt::Cell { fg: blue.into(), ..cell("b", Some(Underline::Single), Some(red)) }];
+            let row = [cell("a", Some(Underline::Single), Some(red)), vt::Cell { fg: blue, ..cell("b", Some(Underline::Single), Some(red)) }];
             assert_eq!(decorations(&row, window), vec![(0, 2, Some((Underline::Single, hsla(red))), None)]);
             assert_eq!(decorations(&row.map(struck), window).len(), 2);
         }).unwrap();
@@ -4518,7 +4397,7 @@ mod tests {
         settings.font_ligatures = false;
         crate::settings::set(settings);
         let mut row: Vec<_> = "a=>b 42".chars().map(|ch| vt::Cell { text: ch.to_string(), ..Default::default() }).collect();
-        row[2].bg = Some(vt::Rgb(10, 20, 30).into());
+        row[2].bg = Some(vt::Rgb(10, 20, 30));
         let window = cx.add_window(|_, _| Empty);
         window.update(cx, |_, window, _| {
             let ops = row_ops(&row, size(px(8.), px(16.)), None, window);

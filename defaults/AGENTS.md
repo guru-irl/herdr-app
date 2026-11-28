@@ -348,11 +348,7 @@ layout's look and a block can differ:
   settings.json's theme, else graphite or paper. `colors` overrides any theme color by name (see
   `theme()` below), for terminals and panels alike: overrides apply in
   both appearances, so name theme colors (`chrome`, `canvas`) rather than
-  writing hex when a layout should work light and dark. For `ansi0` through
-  `ansi15`, `#rrggbbaa` sets the opacity of text and cell backgrounds that
-  use that palette entry, for example `"colors": { "ansi0": "#06060799" }`.
-  Six-digit colors stay opaque. This does not affect truecolor cells or
-  the default terminal background.
+  writing hex when a layout should work light and dark.
 - `themes/<name>.json`: `{ "background", "foreground", "selection",
   "cursor"?, "ansi": [16 colors], "colors"?: {...} }`, all `#rrggbb`; panel
   colors are derived from these, `colors` overrides them. Herdr ships
@@ -386,8 +382,8 @@ layout's look and a block can differ:
   with a slim thumb and track. Drag the thumb or click the track to jump there.
   With little or no terminal padding, the hit lane overlays the last 8px;
   terminal columns do not change. Hidden in alternate-screen programs.
-- `terminal_opacity` (0..1): sets the opacity of the default terminal
-  background. Below 1, the pane frame or layout shows through it.
+- `terminal_opacity` (0..1): below 1, the background behind a terminal
+  (a pane frame's, the layout's gradient) shows through its text.
 - Switching layouts switches the look. The theme menu changes the shown
   layout's root `theme`.
 - Today only the root's look applies; a block's own look is coming.
