@@ -623,23 +623,20 @@ impl Settings {
     }
 }
 
-pub fn parse_hex(s: &str) -> Option<Hsla> {
+pub fn parse_hex_channels(s: &str) -> Option<(Rgb, u8)> {
     let h = s.trim().trim_start_matches('#');
     let v = u32::from_str_radix(h, 16).ok()?;
-    let (rgb, a) = match h.len() {
+    let (rgb, alpha) = match h.len() {
         6 => (v, 255),
-        8 => (v >> 8, v & 255),
+        8 => (v >> 8, v as u8),
         _ => return None,
     };
-    Some(
-        Rgba {
-            r: ((rgb >> 16) & 255) as f32 / 255.0,
-            g: ((rgb >> 8) & 255) as f32 / 255.0,
-            b: (rgb & 255) as f32 / 255.0,
-            a: a as f32 / 255.0,
-        }
-        .into(),
-    )
+    Some((Rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8), alpha))
+}
+
+pub fn parse_hex(s: &str) -> Option<Hsla> {
+    let (Rgb(r, g, b), a) = parse_hex_channels(s)?;
+    Some(Rgba { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: a as f32 / 255.0 }.into())
 }
 
 pub fn rgb(s: &str) -> Rgb {

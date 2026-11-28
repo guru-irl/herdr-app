@@ -154,6 +154,9 @@ those files or the generated guide. The app rewrites them on start.
   `terminal_scroll_speed` (default 1, 0.1..5) adjusts wheel and trackpad
   scrolling, including mouse reports. Set them in settings.json or the
   layout's look; the layout wins.
+- A layout's `colors` can set `ansi0` through `ansi15` to `#rrggbbaa`.
+  The alpha applies to text and cell backgrounds that use that palette
+  entry. `terminal_opacity` still controls the default background.
 - Home defaults to `~/.config/herdr-app`; `HERDR_APP_HOME` selects another.
 - `worktrees.directory` in settings.json sets the shipped New worktree destination,
   e.g. `{"worktrees":{"directory":"~/Developer/worktrees"}}`. Default:

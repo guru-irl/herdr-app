@@ -2057,7 +2057,7 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
         while x < row.len() && row[x].bg == Some(bg) && row[x].selected == selected {
             x += 1;
         }
-        ops.push(RowOp::Bg { from: start, to: x, color: hsla(bg), selected });
+        ops.push(RowOp::Bg { from: start, to: x, color: cell_hsla(bg), selected });
     }
     let mut x = 0;
     while x < row.len() {
@@ -2141,9 +2141,17 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
     ops
 }
 
+fn cell_hsla(color: vt::CellColor) -> Hsla {
+    hsla(color.rgb).opacity(color.alpha as f32 / 255.0)
+}
+
+fn faint_opacity(faint: bool) -> f32 {
+    if faint { 0.6 } else { 1.0 }
+}
+
 /// A cell's text color, dimmed when faint.
 fn cell_color(c: &vt::Cell) -> Hsla {
-    hsla(c.fg).opacity(if c.faint { 0.6 } else { 1.0 })
+    cell_hsla(c.fg).opacity(faint_opacity(c.faint))
 }
 
 /// A row's underlines and strikethroughs, from its cells alone, so sprites,
@@ -2158,7 +2166,7 @@ fn row_decorations(row: &[vt::Cell], ops: &mut Vec<RowOp>) {
             continue;
         }
         let color = cell_color(c);
-        let underline = c.underline.map(|s| (s, c.underline_color.map_or(color, |u| hsla(u).opacity(color.a))));
+        let underline = c.underline.map(|s| (s, c.underline_color.map_or(color, |u| hsla(u).opacity(faint_opacity(c.faint)))));
         let strike = c.strike.then_some(color);
         match ops.last_mut() {
             Some(RowOp::Decoration { to, underline: u, strike: s, .. }) if *to == start && *u == underline && *s == strike => *to = x,
@@ -2377,7 +2385,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
 
     for &(y, x0, x1) in &link_spans {
         let Some(row) = frame.rows.get(y as usize) else { continue };
-        let color = row.get(x0 as usize).map_or(hsla(vt::theme().fg), |c| hsla(c.fg));
+        let color = row.get(x0 as usize).map_or(hsla(vt::theme().fg), |c| cell_hsla(c.fg));
         let (x0, x1) = (x0 as usize, (x1 as usize + 1).min(row.len()));
         let line = Bounds::new(at(x0, y as usize) + point(px(0.0), metrics.underline), size(cell.width * (x1 - x0) as f32, metrics.underline_thickness));
         window.paint_quad(fill(snap_box(line), color));
@@ -4252,9 +4260,9 @@ mod tests {
                         let cell = cell_size(window);
                         for (y, text) in ["🕹", "🖥", "🌡", "🕹\u{fe0f}", "🖥\u{fe0f}", "🌡\u{fe0f}", "M"].iter().enumerate() {
                             let wide = text.contains('\u{fe0f}');
-                            let mut row = vec![vt::Cell { text: text.to_string(), wide, fg: vt::Rgb(255, 0, 0), ..Default::default() }];
+                            let mut row = vec![vt::Cell { text: text.to_string(), wide, fg: vt::Rgb(255, 0, 0).into(), ..Default::default() }];
                             if wide { row.push(vt::Cell::default()); }
-                            row.push(vt::Cell { text: "a".into(), fg: vt::Rgb(255, 255, 255), ..Default::default() });
+                            row.push(vt::Cell { text: "a".into(), fg: vt::Rgb(255, 255, 255).into(), ..Default::default() });
                             for op in row_ops(&row, cell, None, window) {
                                 if let RowOp::Text { x, line } = op {
                                     line.paint(point(px(4.) + cell.width * x as f32, cell.height * y as f32), cell.height, TextAlign::Left, None, window, cx).unwrap();
@@ -4364,7 +4372,7 @@ mod tests {
         let window = cx.add_window(|_, _| Empty);
         window.update(cx, |_, window, _| {
             let (fg, red, blue) = (Rgb(200, 200, 200), Rgb(255, 0, 0), Rgb(0, 0, 255));
-            let cell = |text: &str, underline, underline_color| vt::Cell { text: text.into(), fg, underline, underline_color, ..Default::default() };
+            let cell = |text: &str, underline, underline_color| vt::Cell { text: text.into(), fg: fg.into(), underline, underline_color, ..Default::default() };
             let decorations = |row: &[vt::Cell], window: &mut Window| -> Vec<_> {
                 row_ops(row, size(px(8.), px(16.)), None, window).iter().filter_map(|op| match op {
                     RowOp::Decoration { from, to, underline, strike } => Some((*from, *to, *underline, *strike)),
@@ -4388,7 +4396,7 @@ mod tests {
             let faint = vt::Cell { faint: true, ..struck(cell("a", Some(Underline::Dotted), Some(red))) };
             assert_eq!(decorations(&[faint], window), vec![(0, 1, Some((Underline::Dotted, hsla(red).opacity(0.6))), Some(hsla(fg).opacity(0.6)))]);
             // Another text color joins an underline that has its own color, but not a strikethrough.
-            let row = [cell("a", Some(Underline::Single), Some(red)), vt::Cell { fg: blue, ..cell("b", Some(Underline::Single), Some(red)) }];
+            let row = [cell("a", Some(Underline::Single), Some(red)), vt::Cell { fg: blue.into(), ..cell("b", Some(Underline::Single), Some(red)) }];
             assert_eq!(decorations(&row, window), vec![(0, 2, Some((Underline::Single, hsla(red))), None)]);
             assert_eq!(decorations(&row.map(struck), window).len(), 2);
         }).unwrap();
@@ -4402,7 +4410,7 @@ mod tests {
         settings.font_ligatures = false;
         crate::settings::set(settings);
         let mut row: Vec<_> = "a=>b 42".chars().map(|ch| vt::Cell { text: ch.to_string(), ..Default::default() }).collect();
-        row[2].bg = Some(vt::Rgb(10, 20, 30));
+        row[2].bg = Some(vt::Rgb(10, 20, 30).into());
         let window = cx.add_window(|_, _| Empty);
         window.update(cx, |_, window, _| {
             let ops = row_ops(&row, size(px(8.), px(16.)), None, window);
