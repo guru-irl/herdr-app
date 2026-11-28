@@ -4051,6 +4051,119 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn palette_opacity_follows_cell_colors_when_the_layout_changes(cx: &mut gpui::TestAppContext) {
+        use super::*;
+
+        let original = crate::settings::get();
+        let person = crate::settings::Person::default();
+        let look = |ansi0: &str| crate::layout::Look {
+            colors: Some([("ansi0".into(), ansi0.into()), ("ansi1".into(), "#00ff00".into())].into()),
+            ..Default::default()
+        };
+        crate::settings::set(crate::settings::Settings::compose(&person, &look("#ff0000"), true));
+        let mut vt = vt::Vt::new(8, 2);
+        vt.write(concat!(
+            "\x1b[30;40m▄",                            // indexed foreground and styled background
+            "\x1b[31;41m▄",                            // opaque palette override
+            "\x1b[38;2;255;0;0;48;2;255;0;0m▄",        // same RGB, not indexed
+            "\x1b[0;40m\x1b[X\x1b[C",                 // erased cell with indexed background
+            "\x1b[0;31;40;7m▄",                        // inverse swaps the colors and their opacity
+        ).as_bytes());
+
+        let window = cx.add_window(|_, _| Empty);
+        window.update(cx, |_, window, _| {
+            let check = |vt: &mut vt::Vt, window: &mut Window, alpha| {
+                let frame = vt.frame();
+                let ops = row_ops(&frame.rows[0], size(px(8.), px(16.)), None, window);
+                let bg = |x| ops.iter().find_map(|op| match op {
+                    RowOp::Bg { from, to, color, .. } if (*from..*to).contains(&x) => Some(*color),
+                    _ => None,
+                });
+                let fg = |x| ops.iter().find_map(|op| match op {
+                    RowOp::Sprite { x: col, color, .. } if *col == x => Some(*color),
+                    _ => None,
+                });
+                let red = hsla(vt::Rgb(255, 0, 0));
+                let green = hsla(vt::Rgb(0, 255, 0));
+                let transparent_red = red.opacity(alpha);
+                assert_eq!(fg(0), Some(transparent_red), "indexed foreground");
+                assert_eq!(bg(0), Some(transparent_red), "indexed background");
+                assert_eq!((fg(1), bg(1)), (Some(green), Some(green)), "six-digit override");
+                assert_eq!((fg(2), bg(2)), (Some(red), Some(red)), "truecolor stays opaque");
+                assert_eq!(bg(3), Some(transparent_red), "erased indexed background");
+                assert_eq!((fg(4), bg(4)), (Some(transparent_red), Some(green)), "inverse cell");
+                assert_eq!(bg(5), None, "no explicit background");
+            };
+            check(&mut vt, window, 1.0);
+            for (color, alpha) in [("#ff000080", 128.0 / 255.0), ("#ff000000", 0.0), ("#ff0000", 1.0)] {
+                crate::settings::set(crate::settings::Settings::compose(&person, &look(color), true));
+                vt.set_theme(vt::theme());
+                check(&mut vt, window, alpha);
+            }
+        }).unwrap();
+        crate::settings::set((*original).clone());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn translucent_palette_background_and_half_blocks_blend_to_the_same_color() {
+        use super::*;
+
+        struct PaletteGrid(Rc<RefCell<Grid>>);
+        impl Render for PaletteGrid {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let grid = self.0.clone();
+                div().size_full().bg(rgb(0x0000ff)).child(canvas(|_, _, _| {}, move |bounds, _, window, cx| {
+                    paint_grid(bounds, &grid, false, window, cx);
+                }).size_full())
+            }
+        }
+
+        let original = crate::settings::get();
+        let look: crate::layout::Look = serde_json::from_str(r##"{
+            "colors": { "ansi0": "#ff000080" }, "terminal_opacity": 0
+        }"##).unwrap();
+        crate::settings::set(crate::settings::Settings::compose(&crate::settings::Person::default(), &look, true));
+        let platform = Arc::new(gpui_wgpu::CosmicTextSystem::new_without_system_fonts(crate::settings::DEFAULT_FONT));
+        TextSystem::new(platform.clone()).add_fonts(vec![
+            std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf")),
+        ]).unwrap();
+        let mut cx = HeadlessAppContext::with_platform(platform, Arc::new(()), gpui_platform::current_headless_renderer);
+        let window = cx.open_window(size(px(100.), px(70.)), |window, cx| {
+            let view = cx.new(|cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (6, 1), cx));
+            let grid = view.read(cx).grid.clone();
+            {
+                let mut grid = grid.borrow_mut();
+                grid.fit(6, 1, size(px(9.), px(18.)), window.scale_factor());
+                grid.vt.write("\x1b[?25l\x1b[40m \x1b[0;30m▄▀\x1b[0;48;2;255;0;0m \x1b[0m".as_bytes());
+            }
+            cx.new(|_| PaletteGrid(grid))
+        }).unwrap();
+        cx.update_window(window.into(), |view, window, cx| {
+            let _ = window.draw(cx);
+            let image = window.render_to_image().unwrap();
+            let view = view.downcast::<PaletteGrid>().unwrap();
+            let grid = view.read(cx).0.borrow();
+            let scale = window.scale_factor();
+            let pixel = |col: f32, row: f32| {
+                let x = f32::from(grid.origin.x + grid.cell.width * (col + 0.5)) * scale;
+                let y = f32::from(grid.origin.y + grid.cell.height * row) * scale;
+                image.get_pixel(x as u32, y as u32).0
+            };
+            let body = pixel(0., 0.5);
+            assert_eq!(body, [128, 0, 127, 255], "red at alpha 0x80 over blue");
+            assert_eq!(pixel(1., 0.75), body, "bottom half block matches the background");
+            assert_eq!(pixel(2., 0.25), body, "top half block matches the background");
+            let blue = [0, 0, 255, 255];
+            assert_eq!(pixel(1., 0.25), blue, "top of bottom half block stays clear");
+            assert_eq!(pixel(2., 0.75), blue, "bottom of top half block stays clear");
+            assert_eq!(pixel(3., 0.5), [255, 0, 0, 255], "matching truecolor is opaque");
+            assert_eq!(pixel(4., 0.5), blue, "default background follows terminal_opacity");
+        }).unwrap();
+        crate::settings::set((*original).clone());
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn kitty_images_stack_with_cell_backgrounds_and_glyphs_by_z() {
