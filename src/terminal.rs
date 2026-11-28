@@ -4065,7 +4065,8 @@ mod tests {
             "\x1b[38;2;16;16;18m▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀\x1b[39m\r\n\r\n",
             "\x1b[38;2;130;170;255m▖\x1b[39m\x1b[38;2;16;16;18m▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄\x1b[39m\r\n",
             "\x1b[38;2;130;170;255m▌\x1b[39m\x1b[48;2;16;16;18m Hello                 \x1b[49m\r\n",
-            "\x1b[38;2;130;170;255m▘\x1b[39m\x1b[38;2;16;16;18m▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀\x1b[39m",
+            "\x1b[38;2;130;170;255m▘\x1b[39m\x1b[38;2;16;16;18m▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀\x1b[39m\r\n",
+            "\x1b[38;2;130;170;255m█\x1b[39m",
         );
         struct GlassPane(Rc<RefCell<Grid>>);
         impl Render for GlassPane {
@@ -4085,15 +4086,19 @@ mod tests {
         let look = serde_json::from_str(r#"{"terminal_opacity":0,"cell_background_opacity":0.6}"#).unwrap();
         crate::settings::set(crate::settings::Settings::compose(&crate::settings::Person::default(), &look, true));
         // Sample only solid fills and block sprites. No native window or text rasterizer is needed.
-        let mut cx = HeadlessAppContext::with_platform(
-            Arc::new(NoopTextSystem::new()), Arc::new(()), gpui_platform::current_headless_renderer,
-        );
+        #[cfg(target_os = "macos")]
+        let renderer = || Ok(Some(Box::new(
+            gpui_macos::metal_renderer::MetalHeadlessRenderer::new().with_transparency(),
+        ) as Box<dyn PlatformHeadlessRenderer>));
+        #[cfg(target_os = "linux")]
+        let renderer = gpui_platform::current_headless_renderer;
+        let mut cx = HeadlessAppContext::with_platform(Arc::new(NoopTextSystem::new()), Arc::new(()), renderer);
         let window = cx.open_window(size(px(270.), px(175.)), |window, cx| {
-            let view = cx.new(|cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (26, 8), cx));
+            let view = cx.new(|cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (26, 9), cx));
             let grid = view.read(cx).grid.clone();
             {
                 let mut grid = grid.borrow_mut();
-                grid.fit(26, 8, size(px(8.), px(16.)), window.scale_factor());
+                grid.fit(26, 9, size(px(8.), px(16.)), window.scale_factor());
                 grid.vt.write(b"\x1b[?25l");
                 grid.vt.write(ROWS.as_bytes());
             }
@@ -4113,8 +4118,12 @@ mod tests {
             // Raw readback RGB is premultiplied; allow one byte for rounding.
             // A pane over the root has alpha 0.2 + (1 - 0.2) * 179/255.
             // A cell over that has alpha 0.6 + (1 - 0.6) * 194/255.
-            let glass = [18u8, 18, 19, 194];
-            let fill = [17u8, 17, 18, 231];
+            // Linux's headless renderer clears to opaque black, so check the
+            // same RGB but expect opaque alpha there.
+            let alpha = |value| if cfg!(target_os = "macos") { value } else { 255 };
+            let glass = [18, 18, 19, alpha(194)];
+            let fill = [17, 17, 18, alpha(231)];
+            let accent = [130, 170, 255, 255];
             let samples = [
                 (21.5, 1.5, fill, "tool card"),
                 (21.5, 6.5, fill, "input band"),
@@ -4122,15 +4131,20 @@ mod tests {
                 (21.5, 3.25, fill, "bottom edge"),
                 (21.5, 4.5, glass, "unpainted row"),
                 (24.5, 1.5, glass, "past background reset"),
+                (0.25, 5.75, accent, "lower-left quadrant"),
+                (0.25, 6.5, accent, "left half block"),
+                (0.25, 7.25, accent, "upper-left quadrant"),
+                (0.5, 8.5, accent, "full block"),
             ];
-            for (col, row, _, label) in samples {
-                println!("{label}: {:?}", pixel(col, row));
-            }
+            let mut mismatches = Vec::new();
             for (col, row, expected, label) in samples {
                 let got = pixel(col, row);
-                assert!(got.iter().zip(expected).all(|(g, e)| g.abs_diff(e) <= 1),
-                    "{label}: got {got:?}, expected {expected:?}");
+                println!("{label}: {got:?}");
+                if got.iter().zip(expected).any(|(g, e)| g.abs_diff(e) > 1) {
+                    mismatches.push(format!("{label}: got {got:?}, expected {expected:?}"));
+                }
             }
+            assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
         }).unwrap();
         crate::settings::set((*original).clone());
     }
