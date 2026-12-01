@@ -1432,6 +1432,7 @@ All of it is in `herdr.d.ts`. In short:
   `terminalRows(terminal, from, count)` reads up to 128 terminal rows with their cell
   text, widths and wraps for copy-mode motions and searches, or returns null without
   an attached view. Reading rows does not subscribe to terminal output.
+  `panes()[i].rect` gives the pane's split slot as fractions of its tab's pane area, even in an inactive or zoomed tab. It is `null` without a split slot.
   For composition navigation: `run("pane.focus", {terminal: nextAddress})`.
   Terminal copy/paste and implicit right-click routing follow the focused block.
 - Floating: `placement()` (null unless this copy floats).

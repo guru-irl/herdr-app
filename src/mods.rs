@@ -719,6 +719,13 @@ thread_local! {
     static OVERLAY_SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+#[derive(Clone, PartialEq)]
+struct PaneSnapshot {
+    records: Value,
+    // Moving a tab between spaces can leave the flat pane records unchanged.
+    tab_spaces: HashMap<String, String>,
+}
+
 pub struct Snapshot {
     pub layout: Value,
     pub layout_options: Value,
@@ -726,8 +733,7 @@ pub struct Snapshot {
     pub spaces: Value,
     pub machines: Value,
     pub agents: Value,
-    /// Every pane: { pane, terminal, tab, title, cwd, branch, status, app, focused, zoomed }.
-    pub panes: Value,
+    panes: PaneSnapshot,
     program_backgrounds: HashMap<String, crate::vt::Rgb>,
     pub terminals: Value,
     pub focused: Value,
@@ -740,12 +746,12 @@ pub struct Snapshot {
 impl Default for Snapshot {
     /// Lists start empty, never null, so mods can map over them right away.
     fn default() -> Self {
-        Snapshot { layout: Value::Null, layout_options: json!({}), unavailable_layout_options: json!({}), spaces: json!([]), machines: json!([]), agents: json!([]), panes: json!([]), program_backgrounds: HashMap::new(), terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null }
+        Snapshot { layout: Value::Null, layout_options: json!({}), unavailable_layout_options: json!({}), spaces: json!([]), machines: json!([]), agents: json!([]), panes: PaneSnapshot { records: json!([]), tab_spaces: HashMap::new() }, program_backgrounds: HashMap::new(), terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null }
     }
 }
 
 /// Replaces one part of the snapshot; returns whether it changed.
-fn publish(key: &'static str, set: impl FnOnce(&mut Snapshot) -> (Value, Value)) -> bool {
+fn publish<T: PartialEq>(key: &'static str, set: impl FnOnce(&mut Snapshot) -> (T, T)) -> bool {
     publish_changed(key, |snapshot| {
         let (old, new) = set(snapshot);
         old != new
@@ -830,8 +836,12 @@ pub fn publish_pane_program_background(pane: &str, color: Option<crate::vt::Rgb>
     changed
 }
 
-pub fn publish_panes(v: Value) -> bool {
-    publish("panes", |s| (std::mem::replace(&mut s.panes, v.clone()), v))
+pub fn publish_panes(records: Value, tab_spaces: HashMap<String, String>) -> bool {
+    PANE_VIEWS.with_borrow_mut(|views| views.retain(|pane, _| {
+        records.as_array().into_iter().flatten().any(|p| p["pane"].as_str() == Some(pane.strip_suffix("#swap").unwrap_or(pane)))
+    }));
+    let panes = PaneSnapshot { records, tab_spaces };
+    publish("panes", |s| (std::mem::replace(&mut s.panes, panes.clone()), panes))
 }
 pub fn publish_terminals(mut v: Value) -> bool {
     publish("terminals", |s| {
@@ -914,7 +924,7 @@ fn read(reads: &RefCell<LiveReads>, key: &'static str, f: impl FnOnce(&Snapshot)
             return to_host(f(&snapshot));
         }
         // Output and resizing change these numbers without invalidating mods.
-        let mut panes = snapshot.panes.clone();
+        let mut panes = snapshot.panes.records.clone();
         for pane in panes.as_array_mut().into_iter().flatten() {
             let id = pane["pane"].as_str().unwrap_or_default();
             let background = snapshot.program_backgrounds.get(id).map(|&crate::vt::Rgb(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}"));
@@ -942,7 +952,7 @@ fn terminal_rows(args: &herdr_shell::HostArguments) -> herdr_shell::HostResult {
     let count = u64::try_from(args.integer(2)?).map_err(|_| HostError::new("count must be nonnegative"))?;
     let rows = herdr_shell::with_current(|window, cx| {
         SNAPSHOT.with_borrow(|snapshot| {
-            let own_pane = snapshot.panes.as_array().into_iter().flatten()
+            let own_pane = snapshot.panes.records.as_array().into_iter().flatten()
                 .find(|p| p["terminal"].as_str() == Some(terminal)).and_then(|p| p["pane"].as_str());
             PANE_VIEWS.with_borrow(|views| {
                 views.iter().filter_map(|(pane, view)| {
@@ -1521,7 +1531,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("spaces", reader(reads.clone(), "spaces", |s| &s.spaces))
         .function("machines", reader(reads.clone(), "machines", |s| &s.machines))
         .function("agents", reader(reads.clone(), "agents", |s| &s.agents))
-        .function("panes", reader(reads.clone(), "panes", |s| &s.panes))
+        .function("panes", reader(reads.clone(), "panes", |s| &s.panes.records))
         .function("setAgentOrder", |a| {
             AGENT_ORDER.with(|s| *s.borrow_mut() = strings(a.get(0)));
             Ok(HostValue::Null)
@@ -2170,9 +2180,9 @@ mod tests {
     #[test]
     fn panes_expose_program_background_without_a_window_scope() {
         std::thread::spawn(|| {
-            publish_panes(json!([{"pane":"p1"}, {"pane":"p2"}]));
+            publish_panes(json!([{"pane":"p1"}, {"pane":"p2"}]), HashMap::new());
             assert!(publish_pane_program_background("p1", Some(crate::vt::Rgb(24, 87, 149))));
-            let panes = read(&RefCell::new(LiveReads::default()), "panes", |s| &s.panes);
+            let panes = read(&RefCell::new(LiveReads::default()), "panes", |s| &s.panes.records);
             assert_eq!(panes, to_host(&json!([
                 {"pane":"p1", "program_background":"#185795"},
                 {"pane":"p2", "program_background":null},
