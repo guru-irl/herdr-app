@@ -225,7 +225,7 @@ fn rect_ratio_probe(cx: &mut TestAppContext) {
 }
 
 #[test]
-fn pane_rect_republishes_during_divider_motion() {
+fn pane_rect_republishes_once_on_divider_release() {
     in_own_process("rect_drag_probe");
 }
 
@@ -239,7 +239,7 @@ fn rect_drag_probe(cx: &mut TestAppContext) {
         this.documents.get_mut("").unwrap().available = true;
         this.sync(window, cx);
     });
-    let before = rect_probe_snapshot(cx);
+    rect_probe_snapshot(cx);
     let (divider, three_quarters) = view.read_with(cx, |this, _| {
         let bounds = this.bounds.borrow();
         let (a, b) = (bounds["a"], bounds["b"]);
@@ -248,13 +248,18 @@ fn rect_drag_probe(cx: &mut TestAppContext) {
     });
     cx.simulate_mouse_down(divider, MouseButton::Left, Modifiers::default());
     assert!(view.read_with(cx, |this, _| this.drag.is_some()), "the divider received the press");
+    // The press can focus a pane. Count only refreshes from the resize itself.
+    let before = rect_probe_snapshot(cx);
+    let renders_before = before["renders"].as_u64().unwrap();
     cx.simulate_mouse_move(three_quarters, MouseButton::Left, Modifiers::default());
     let during = rect_probe_snapshot(cx);
-    assert!(during["renders"].as_u64() > before["renders"].as_u64(), "panes() reader was not refreshed before release");
-    rect_probe_assert(rect_probe_pane(&during, "a"), [0., 0., 0.75, 1.]);
-    rect_probe_assert(rect_probe_pane(&during, "b"), [0.75, 0., 0.25, 1.]);
+    assert_eq!(during["renders"].as_u64(), Some(renders_before), "pane readers must not refresh during divider motion");
+    assert_eq!(during["panes"], before["panes"], "pane rectangles must not change before release");
     cx.simulate_mouse_up(three_quarters, MouseButton::Left, Modifiers::default());
-    assert_eq!(rect_probe_snapshot(cx), during, "release does not refresh the same pane snapshot again");
+    let after = rect_probe_snapshot(cx);
+    assert_eq!(after["renders"].as_u64(), Some(renders_before + 1), "pane readers must refresh once on release");
+    rect_probe_assert(rect_probe_pane(&after, "a"), [0., 0., 0.75, 1.]);
+    rect_probe_assert(rect_probe_pane(&after, "b"), [0.75, 0., 0.25, 1.]);
 }
 
 #[test]

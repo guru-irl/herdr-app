@@ -162,7 +162,7 @@ those files or the generated guide. The app rewrites them on start.
   `palette` list in `mod.json` adds named actions to the command palette.
   `"focusable": true` in `mod.json` lets `pane.go` move onto a copy; it receives
   `"focus"` from `nextCommand()` and focuses its own keyboard handle.
-- Mods can read `panes()[i].rect` to order panes by where they sit. Coordinates run from 0 to 1 within each tab, with no tab strip or chrome. Inactive and zoomed tabs report their full split layout.
+- Mods can read `panes()[i].rect` to order panes by where they sit. Coordinates run from 0 to 1 within each tab, with no tab strip or chrome. Inactive and zoomed tabs report their full split layout. A divider drag publishes updated rectangles on release, not on mouse movement.
 - A mod's `watchFolder(dir)` promise has `cancel()`; cancel it when the folder
   is no longer shown. It resolves with `[]` and releases only that call.
 - Shipped mods belong to Herdr: duplicate with `mod.clone` before editing.

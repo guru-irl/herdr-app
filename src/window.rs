@@ -4892,16 +4892,15 @@ impl AppWindow {
         }
     }
 
-    /// Resizes the divider and reports whether it changed a tab's split weights.
-    fn drag_to(&mut self, pos: Point<Pixels>) -> bool {
-        let Some(d) = &self.drag else { return false };
+    fn drag_to(&mut self, pos: Point<Pixels>) {
+        let Some(d) = &self.drag else { return };
         let (container, index, axis) = (d.container.clone(), d.index, d.axis);
-        let Some(node) = self.find_node_mut(&container).map(|n| n.clone()) else { return false };
-        if !node.resizable() { return false; }
+        let Some(node) = self.find_node_mut(&container).map(|n| n.clone()) else { return };
+        if !node.resizable() { return; }
         let shown: Vec<&Node> = node.children().iter().filter(|c| !c.hidden).collect();
-        let (Some(a), Some(b)) = (shown.get(index), shown.get(index + 1)) else { return false };
+        let (Some(a), Some(b)) = (shown.get(index), shown.get(index + 1)) else { return };
         let bounds = self.bounds.borrow();
-        let (Some(ba), Some(bb)) = (bounds.get(&a.id).copied(), bounds.get(&b.id).copied()) else { return false };
+        let (Some(ba), Some(bb)) = (bounds.get(&a.id).copied(), bounds.get(&b.id).copied()) else { return };
         drop(bounds);
         let (start, p) = match axis {
             Axis::Row => (f32::from(ba.left()), f32::from(pos.x)),
@@ -4916,7 +4915,7 @@ impl AppWindow {
         let (la, lb, start, p) = (la / zoom, lb / zoom, start / zoom, p / zoom);
         let total = la + lb;
         // Squeezed and zero-size siblings cannot both keep the drag minimum.
-        if total <= 48.0 { return false; }
+        if total <= 48.0 { return; }
         let mut new_a = (p - start).clamp(24.0, total - 24.0);
         if let Some(min) = a.min {
             new_a = new_a.max(min);
@@ -4927,34 +4926,24 @@ impl AppWindow {
         let new_a = new_a.min(total - 24.0);
         let (a_id, b_id) = (a.id.clone(), b.id.clone());
         let (sa, sb) = (a.size, b.size);
-        let Some(parent) = self.find_node_mut(&container) else { return false };
-        let Some(children) = parent.children_mut() else { return false };
+        let Some(parent) = self.find_node_mut(&container) else { return };
+        let Some(children) = parent.children_mut() else { return };
         let set = |children: &mut Vec<Node>, id: &str, s: Span| {
             if let Some(n) = children.iter_mut().find(|n| n.id == id) {
                 n.size = Some(s);
             }
         };
-        let weights_changed = match (sa, sb) {
-            (Some(Span::Px { .. }), _) => {
-                set(children, &a_id, Span::Px { px: new_a.round() });
-                false
-            }
-            (_, Some(Span::Px { .. })) => {
-                set(children, &b_id, Span::Px { px: (total - new_a).round() });
-                false
-            }
+        match (sa, sb) {
+            (Some(Span::Px { .. }), _) => set(children, &a_id, Span::Px { px: new_a.round() }),
+            (_, Some(Span::Px { .. })) => set(children, &b_id, Span::Px { px: (total - new_a).round() }),
             _ => {
                 let wa = match sa { Some(Span::Weight { weight }) => weight, _ => 1.0 };
                 let wb = match sb { Some(Span::Weight { weight }) => weight, _ => 1.0 };
                 let sum = wa + wb;
-                let next_a = sum * new_a / total;
-                let next_b = sum * (total - new_a) / total;
-                set(children, &a_id, Span::Weight { weight: next_a });
-                set(children, &b_id, Span::Weight { weight: next_b });
-                next_a != wa || next_b != wb
+                set(children, &a_id, Span::Weight { weight: sum * new_a / total });
+                set(children, &b_id, Span::Weight { weight: sum * (total - new_a) / total });
             }
-        };
-        weights_changed && self.chrome.find(&container).is_none()
+        }
     }
 
     fn render_overlays(&self, viewport: Size<Pixels>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -5770,9 +5759,7 @@ impl Render for AppWindow {
                     this.finish_divider_drag(window, cx);
                     return;
                 }
-                if this.drag_to(ev.position) {
-                    this.publish(cx);
-                }
+                this.drag_to(ev.position);
                 cx.notify();
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| {

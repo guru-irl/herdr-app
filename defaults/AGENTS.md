@@ -1220,7 +1220,7 @@ All of it is in `herdr.d.ts`. In short:
   the keyboard is reported the same way; pane commands without a `pane` still act on
   the focused pane under the window. Check `focused()?.pane` before offering pane controls.
   `panes()` still lists only model panes; none is focused while a terminal block is.
-  `panes()[i].rect` gives the pane's split slot as fractions of its tab's pane area, even in an inactive or zoomed tab. It is `null` without a split slot.
+  `panes()[i].rect` gives the pane's split slot as fractions of its tab's pane area, even in an inactive or zoomed tab. It is `null` without a split slot. A divider drag publishes updated rectangles on release, not on mouse movement.
   For composition navigation: `run("pane.focus", {terminal: nextAddress})`.
   Terminal copy/paste and implicit right-click routing follow the focused block.
 - Floating: `placement()` (null unless this copy floats).

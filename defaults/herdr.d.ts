@@ -223,7 +223,8 @@ export interface PaneInfo {
   tab: string;
   /** The pane's split slot as fractions of the tab's pane area, from 0 to 1.
    *  Uses split weights, not window pixels or chrome. Pixel sizes count as unset weights.
-   *  Includes inactive tabs and uses the unzoomed layout. Null without a split slot. */
+   *  Includes inactive tabs and uses the unzoomed layout. Null without a split slot.
+   *  A divider drag publishes updated rectangles on release, not on mouse movement. */
   rect: { left: number; top: number; width: number; height: number } | null;
   /** The terminal's title (what the program set), or the mod's name. */
   title: string;
