@@ -217,10 +217,14 @@ export interface PaneScroll {
 export interface PaneInfo {
   pane: string;
   /** null for a mod pane (`pane.split {mod}`): then `mod` names it, and only
-   *  pane, mod, tab, title, name, focused and zoomed are set. */
+   *  pane, mod, tab, title, name, focused, zoomed, movable, and rect are set. */
   terminal: string | null;
   mod?: string;
   tab: string;
+  /** The pane's split slot as fractions of the tab's pane area, from 0 to 1.
+   *  Uses split weights, not window pixels or chrome. Pixel sizes count as unset weights.
+   *  Includes inactive tabs and uses the unzoomed layout. Null without a split slot. */
+  rect: { left: number; top: number; width: number; height: number } | null;
   /** The terminal's title (what the program set), or the mod's name. */
   title: string;
   /** The name someone gave it (`pane.rename`), or null. */

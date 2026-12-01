@@ -1949,14 +1949,19 @@ impl AppWindow {
         let focused_pane = if block.is_some() { None } else { m.focused_pane() };
         let mut agents = Vec::new();
         let mut panes = Vec::new();
+        let mut tab_spaces = HashMap::new();
         for pr in &m.spaces {
             for (ci, ctx) in pr.tabs.iter().enumerate() {
-                for p in ctx.root.panes() {
+                let placed = ctx.root.panes_with_rects();
+                if !placed.is_empty() {
+                    tab_spaces.insert(ctx.id.clone(), pr.id.clone());
+                }
+                for (p, rect) in placed {
                     let focused = m.active.as_deref() == Some(pr.id.as_str()) && focused_pane.as_deref() == Some(p.id.as_str());
                     let zoomed = ctx.zoomed.as_deref() == Some(p.id.as_str());
                     // A mod pane: what it shows, no terminal.
                     if let Some(Content::Mod { name, .. }) = p.content() {
-                        panes.push(json!({ "pane": p.id, "terminal": null, "mod": name, "tab": ctx.id, "title": name, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }));
+                        panes.push(json!({ "pane": p.id, "terminal": null, "mod": name, "tab": ctx.id, "title": name, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id), "rect": rect }));
                         continue;
                     }
                     let Some(addr) = p.terminal() else { continue };
@@ -1968,7 +1973,7 @@ impl AppWindow {
                         "pane": p.id, "terminal": addr, "tab": ctx.id, "title": title.clone().unwrap_or_default(), "name": p.title,
                         "cwd": self.cwds.get(addr), "branch": m.folder_info.get(addr).and_then(|f| f.branch.clone()),
                         "status": m.status(addr), "app": a.and_then(|a| a.app.clone()), "program": self.program(addr),
-                        "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id),
+                        "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id), "rect": rect,
                     }));
                     let Some(status) = m.status(addr) else { continue };
                     agents.push(json!({
@@ -2000,7 +2005,7 @@ impl AppWindow {
         let mut changed = mods::publish_machines(Value::Array(machines));
         changed |= mods::publish_spaces(Value::Array(spaces));
         changed |= mods::publish_agents(Value::Array(agents));
-        changed |= mods::publish_panes(Value::Array(panes));
+        changed |= mods::publish_panes(Value::Array(panes), tab_spaces);
         changed |= mods::publish_focused(focused.unwrap_or(Value::Null));
         changed |= mods::publish_floats(self.float_placements());
         changed |= mods::publish_layout(&self.chrome);
@@ -4887,15 +4892,16 @@ impl AppWindow {
         }
     }
 
-    fn drag_to(&mut self, pos: Point<Pixels>) {
-        let Some(d) = &self.drag else { return };
+    /// Resizes the divider and reports whether it changed a tab's split weights.
+    fn drag_to(&mut self, pos: Point<Pixels>) -> bool {
+        let Some(d) = &self.drag else { return false };
         let (container, index, axis) = (d.container.clone(), d.index, d.axis);
-        let Some(node) = self.find_node_mut(&container).map(|n| n.clone()) else { return };
-        if !node.resizable() { return; }
+        let Some(node) = self.find_node_mut(&container).map(|n| n.clone()) else { return false };
+        if !node.resizable() { return false; }
         let shown: Vec<&Node> = node.children().iter().filter(|c| !c.hidden).collect();
-        let (Some(a), Some(b)) = (shown.get(index), shown.get(index + 1)) else { return };
+        let (Some(a), Some(b)) = (shown.get(index), shown.get(index + 1)) else { return false };
         let bounds = self.bounds.borrow();
-        let (Some(ba), Some(bb)) = (bounds.get(&a.id).copied(), bounds.get(&b.id).copied()) else { return };
+        let (Some(ba), Some(bb)) = (bounds.get(&a.id).copied(), bounds.get(&b.id).copied()) else { return false };
         drop(bounds);
         let (start, p) = match axis {
             Axis::Row => (f32::from(ba.left()), f32::from(pos.x)),
@@ -4910,7 +4916,7 @@ impl AppWindow {
         let (la, lb, start, p) = (la / zoom, lb / zoom, start / zoom, p / zoom);
         let total = la + lb;
         // Squeezed and zero-size siblings cannot both keep the drag minimum.
-        if total <= 48.0 { return; }
+        if total <= 48.0 { return false; }
         let mut new_a = (p - start).clamp(24.0, total - 24.0);
         if let Some(min) = a.min {
             new_a = new_a.max(min);
@@ -4921,24 +4927,34 @@ impl AppWindow {
         let new_a = new_a.min(total - 24.0);
         let (a_id, b_id) = (a.id.clone(), b.id.clone());
         let (sa, sb) = (a.size, b.size);
-        let Some(parent) = self.find_node_mut(&container) else { return };
-        let Some(children) = parent.children_mut() else { return };
+        let Some(parent) = self.find_node_mut(&container) else { return false };
+        let Some(children) = parent.children_mut() else { return false };
         let set = |children: &mut Vec<Node>, id: &str, s: Span| {
             if let Some(n) = children.iter_mut().find(|n| n.id == id) {
                 n.size = Some(s);
             }
         };
-        match (sa, sb) {
-            (Some(Span::Px { .. }), _) => set(children, &a_id, Span::Px { px: new_a.round() }),
-            (_, Some(Span::Px { .. })) => set(children, &b_id, Span::Px { px: (total - new_a).round() }),
+        let weights_changed = match (sa, sb) {
+            (Some(Span::Px { .. }), _) => {
+                set(children, &a_id, Span::Px { px: new_a.round() });
+                false
+            }
+            (_, Some(Span::Px { .. })) => {
+                set(children, &b_id, Span::Px { px: (total - new_a).round() });
+                false
+            }
             _ => {
                 let wa = match sa { Some(Span::Weight { weight }) => weight, _ => 1.0 };
                 let wb = match sb { Some(Span::Weight { weight }) => weight, _ => 1.0 };
                 let sum = wa + wb;
-                set(children, &a_id, Span::Weight { weight: sum * new_a / total });
-                set(children, &b_id, Span::Weight { weight: sum * (total - new_a) / total });
+                let next_a = sum * new_a / total;
+                let next_b = sum * (total - new_a) / total;
+                set(children, &a_id, Span::Weight { weight: next_a });
+                set(children, &b_id, Span::Weight { weight: next_b });
+                next_a != wa || next_b != wb
             }
-        }
+        };
+        weights_changed && self.chrome.find(&container).is_none()
     }
 
     fn render_overlays(&self, viewport: Size<Pixels>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -5754,7 +5770,9 @@ impl Render for AppWindow {
                     this.finish_divider_drag(window, cx);
                     return;
                 }
-                this.drag_to(ev.position);
+                if this.drag_to(ev.position) {
+                    this.publish(cx);
+                }
                 cx.notify();
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| {

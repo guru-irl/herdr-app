@@ -609,13 +609,19 @@ thread_local! {
     static OVERLAY_SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+#[derive(Clone, PartialEq)]
+struct PaneSnapshot {
+    records: Value,
+    // Moving a tab between spaces can leave the flat pane records unchanged.
+    tab_spaces: HashMap<String, String>,
+}
+
 pub struct Snapshot {
     pub layout: Value,
     pub spaces: Value,
     pub machines: Value,
     pub agents: Value,
-    /// Every pane: { pane, terminal, tab, title, cwd, branch, status, app, focused, zoomed }.
-    pub panes: Value,
+    panes: PaneSnapshot,
     pub terminals: Value,
     pub focused: Value,
     /// Floating blocks by id: { edge, align, vertical }.
@@ -627,12 +633,16 @@ pub struct Snapshot {
 impl Default for Snapshot {
     /// Lists start empty, never null, so mods can map over them right away.
     fn default() -> Self {
-        Snapshot { layout: Value::Null, spaces: json!([]), machines: json!([]), agents: json!([]), panes: json!([]), terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null }
+        Snapshot {
+            layout: Value::Null, spaces: json!([]), machines: json!([]), agents: json!([]),
+            panes: PaneSnapshot { records: json!([]), tab_spaces: HashMap::new() },
+            terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null,
+        }
     }
 }
 
 /// Replaces one part of the snapshot; returns whether it changed.
-fn publish(key: &'static str, set: impl FnOnce(&mut Snapshot) -> (Value, Value)) -> bool {
+fn publish<T: PartialEq>(key: &'static str, set: impl FnOnce(&mut Snapshot) -> (T, T)) -> bool {
     let changed = SNAPSHOT.with(|s| {
         let (old, new) = set(&mut s.borrow_mut());
         old != new
@@ -664,11 +674,12 @@ pub fn track_pane_view(pane: String, view: &gpui::Entity<crate::terminal::Termin
     PANE_VIEWS.with_borrow_mut(|views| { views.insert(pane, view.downgrade()); });
 }
 
-pub fn publish_panes(v: Value) -> bool {
+pub fn publish_panes(records: Value, tab_spaces: HashMap<String, String>) -> bool {
     PANE_VIEWS.with_borrow_mut(|views| views.retain(|pane, _| {
-        v.as_array().into_iter().flatten().any(|p| p["pane"].as_str() == Some(pane.strip_suffix("#swap").unwrap_or(pane)))
+        records.as_array().into_iter().flatten().any(|p| p["pane"].as_str() == Some(pane.strip_suffix("#swap").unwrap_or(pane)))
     }));
-    publish("panes", |s| (std::mem::replace(&mut s.panes, v.clone()), v))
+    let panes = PaneSnapshot { records, tab_spaces };
+    publish("panes", |s| (std::mem::replace(&mut s.panes, panes.clone()), panes))
 }
 pub fn publish_terminals(mut v: Value) -> bool {
     publish("terminals", |s| {
@@ -750,8 +761,8 @@ fn read(reads: &RefCell<LiveReads>, key: &'static str, f: impl FnOnce(&Snapshot)
         if key != "panes" {
             return to_host(f(&snapshot));
         }
-        // Output and resizing change these numbers without invalidating mods.
-        let mut panes = snapshot.panes.clone();
+        // Output and terminal grid resizing can change scroll metrics without invalidating mods.
+        let mut panes = snapshot.panes.records.clone();
         gpui_shell::with_current_app(|cx| {
             PANE_VIEWS.with_borrow(|views| {
                 for pane in panes.as_array_mut().into_iter().flatten() {
@@ -1279,7 +1290,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("spaces", reader(reads.clone(), "spaces", |s| &s.spaces))
         .function("machines", reader(reads.clone(), "machines", |s| &s.machines))
         .function("agents", reader(reads.clone(), "agents", |s| &s.agents))
-        .function("panes", reader(reads.clone(), "panes", |s| &s.panes))
+        .function("panes", reader(reads.clone(), "panes", |s| &s.panes.records))
         .function("setAgentOrder", |a| {
             AGENT_ORDER.with(|s| *s.borrow_mut() = strings(a.get(0)));
             Ok(HostValue::Null)

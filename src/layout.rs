@@ -439,6 +439,26 @@ pub enum Axis {
     Column,
 }
 
+#[derive(Clone, Copy, Serialize)]
+pub(crate) struct PaneRect {
+    left: f64,
+    top: f64,
+    width: f64,
+    height: f64,
+}
+
+impl PaneRect {
+    const UNIT: Self = Self { left: 0.0, top: 0.0, width: 1.0, height: 1.0 };
+
+    fn segment(self, axis: Axis, start: f64, end: f64) -> Self {
+        let span = end - start;
+        match axis {
+            Axis::Row => Self { left: self.left + self.width * start, width: self.width * span, ..self },
+            Axis::Column => Self { top: self.top + self.height * start, height: self.height * span, ..self },
+        }
+    }
+}
+
 impl Node {
     pub fn new(id: impl Into<String>, kind: Kind) -> Node {
         Node {
@@ -600,6 +620,46 @@ impl Node {
     /// Pane blocks in tree order.
     pub fn panes(&self) -> Vec<&Node> {
         self.walk().into_iter().filter(|n| n.is_pane()).collect()
+    }
+
+    /// Logical slots in a tab's tree, without measuring the window or applying zoom.
+    pub(crate) fn panes_with_rects(&self) -> Vec<(&Node, Option<PaneRect>)> {
+        fn place<'a>(node: &'a Node, rect: PaneRect, out: &mut Vec<(&'a Node, Option<PaneRect>)>) {
+            if let Some(axis) = node.axis() {
+                let children = node.children();
+                // Pixel spans have no ratio, so use the same weight as an unset size.
+                let weight = |child: &Node| match child.size {
+                    Some(Size::Weight { weight }) if weight.is_finite() => f64::from(weight.max(0.0)),
+                    Some(Size::Weight { .. }) => 0.0,
+                    Some(Size::Px { .. }) | None => 1.0,
+                };
+                let total = children.iter().map(weight).sum::<f64>();
+                let equal = total == 0.0;
+                let total = if equal { children.len() as f64 } else { total };
+                let mut offset = 0.0;
+                for child in children {
+                    let start = offset / total;
+                    offset += if equal { 1.0 } else { weight(child) };
+                    place(child, rect.segment(axis, start, offset / total), out);
+                }
+            } else if let Kind::Stack { children, .. } = &node.kind {
+                let active = node.active_child();
+                for child in children {
+                    if active.is_some_and(|shown| std::ptr::eq(shown, child)) {
+                        place(child, rect, out);
+                    } else {
+                        // A stack's other layers have no split slot of their own.
+                        out.extend(child.panes().into_iter().map(|pane| (pane, None)));
+                    }
+                }
+            } else if node.is_pane() {
+                out.push((node, Some(rect)));
+            }
+        }
+
+        let mut panes = Vec::new();
+        place(self, PaneRect::UNIT, &mut panes);
+        panes
     }
 
     /// Visible blocks (hidden nodes and inactive stack children skipped).
