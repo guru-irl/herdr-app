@@ -2977,9 +2977,17 @@ impl AppWindow {
         self.kill(doomed, cx);
     }
 
-    fn close_terminals(&mut self, addresses: Vec<String>, cx: &mut Context<Self>) {
+    fn close_terminals(&mut self, addresses: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        // herdr.close=park: the pane goes, the terminal keeps running. A failed park never
+        // falls back to a kill: the labels stay, so the next reconcile brings the pane back.
+        let (parked, ended) = split_parked(addresses, &self.live);
+        for addr in parked {
+            if !self.changing_terminals.contains(&addr) {
+                self.start_terminal_change(addr, TerminalChange::Park, window, cx);
+            }
+        }
         let legacy = |address: &str| legacy_terminal_core(address, &self.core.hello, &self.documents);
-        let doomed = kill_targets(addresses, &self.model, &self.live, legacy);
+        let doomed = kill_targets(ended, &self.model, &self.live, legacy);
         self.kill(doomed, cx);
     }
 
@@ -3212,7 +3220,7 @@ impl AppWindow {
                     return;
                 }
                 let addrs = self.model.remove_space(&id);
-                self.close_terminals(addrs, cx);
+                self.close_terminals(addrs, window, cx);
             }
             "space.rename" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no space to rename") };
@@ -3265,7 +3273,7 @@ impl AppWindow {
                     return self.dispatch("space.close", &args, person, window, cx);
                 }
                 let (addrs, _) = self.model.remove_tab(&id);
-                self.close_terminals(addrs, cx);
+                self.close_terminals(addrs, window, cx);
             }
             "tab.rename" => {
                 let Some(id) = Self::owned(a, "id").or(active_ctx) else { return self.fail("no tab to rename") };
@@ -3345,7 +3353,7 @@ impl AppWindow {
                 }
                 let addr = self.model.address_of(&pane);
                 self.model.remove_pane(&pane);
-                self.close_terminals(addr.into_iter().collect(), cx);
+                self.close_terminals(addr.into_iter().collect(), window, cx);
             }
             "pane.zoom" => {
                 if let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) {
@@ -3465,6 +3473,28 @@ impl AppWindow {
                     .spawn(async move {
                         if let Err(e) = core.call("terminal.label", params) {
                             tracing::warn!("pin label: {e:#}");
+                        }
+                    })
+                    .detach();
+            }
+            "terminal.close_policy" => {
+                let park = match Self::arg(a, "policy") {
+                    Some("park") => true,
+                    Some("kill") => false,
+                    other => return self.fail(format!("terminal.close_policy policy is \"park\" or \"kill\", not {other:?}")),
+                };
+                let t = Self::arg(a, "terminal").unwrap_or_default().to_owned();
+                if !self.live.contains_key(&t) {
+                    return self.fail(format!("no running terminal {t:?}"));
+                }
+                // Off the UI thread: a terminal on a slow machine answers late. Callers that
+                // need the policy in place first read it back from the terminal's labels.
+                let core = self.core.clone();
+                let params = json!({ "terminal": t, "labels": { "herdr.close": if park { "park" } else { "" } } });
+                cx.background_executor()
+                    .spawn(async move {
+                        if let Err(e) = core.call("terminal.label", params) {
+                            tracing::warn!("close policy label: {e:#}");
                         }
                     })
                     .detach();
@@ -5567,12 +5597,23 @@ fn kill_targets(mut doomed: Vec<String>, model: &Model, live: &HashMap<String, V
                 && !doomed.contains(addr)
                 && model.pane_of(addr).is_none()
                 && !rec.pointer("/labels/herdr.space").and_then(Value::as_str).is_some_and(|space| !space.is_empty())
+                && !parks_on_close(Some(rec))
             {
                 doomed.push(addr.clone());
             }
         }
     }
     doomed
+}
+
+/// A terminal labelled herdr.close=park: closing its pane, tab or space parks it.
+fn parks_on_close(rec: Option<&Value>) -> bool {
+    rec.and_then(|r| r.pointer("/labels/herdr.close")).and_then(Value::as_str) == Some("park")
+}
+
+/// Splits closing terminals into those to park and those to end, keeping their order.
+fn split_parked(addresses: Vec<String>, live: &HashMap<String, Value>) -> (Vec<String>, Vec<String>) {
+    addresses.into_iter().partition(|a| parks_on_close(live.get(a)))
 }
 
 fn running_argv(rec: &serde_json::Map<String, Value>) -> Option<&Value> {
@@ -7653,6 +7694,7 @@ export default class Probe extends View {
     include!("window/pane_size_tests.rs");
     include!("window/pane_rect_tests.rs");
     include!("window/pane_shown_tests.rs");
+    include!("window/close_policy_tests.rs");
 
     /// What a `{"command":"tab.move","args":{"by":-1}}` key runs.
     #[test]

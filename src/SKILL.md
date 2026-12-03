@@ -130,6 +130,11 @@ children and keeps children started with `--outlive-parent` running. On cores
 older than 0.1.13, Herdr also ends hidden children when closing. `terminal.kill`
 always follows the sub-agent tree. Both walks stop at children with a pane or a
 `herdr.space` label. Core still applies parent-lifetime rules to every exit.
+A terminal labelled `herdr.close=park` (set with `terminal.close_policy`) is
+parked instead when its pane, tab or space closes: the pane goes, its placement
+labels clear and keep turns off, and it keeps running. A failed park keeps the
+labels, so the pane comes back. Kill walks stop at parked children too;
+`terminal.kill` on the parked terminal itself still ends it.
 
 ## Customize layouts, keys, or mods
 
