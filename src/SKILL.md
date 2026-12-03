@@ -163,6 +163,7 @@ those files or the generated guide. The app rewrites them on start.
   `"focusable": true` in `mod.json` lets `pane.go` move onto a copy; it receives
   `"focus"` from `nextCommand()` and focuses its own keyboard handle.
 - Mods can read `panes()[i].rect` to order panes by where they sit. Coordinates run from 0 to 1 within each tab, with no tab strip or chrome. Inactive and zoomed tabs report their full split layout. A divider drag publishes updated rectangles on release, not on mouse movement.
+- Mods can read `panes()[i].shown`: the terminal `terminal.show` put in that pane in place of its own, or `null`. `terminal` stays the pane's own.
 - A mod's `watchFolder(dir)` promise has `cancel()`; cancel it when the folder
   is no longer shown. It resolves with `[]` and releases only that call.
 - Shipped mods belong to Herdr: duplicate with `mod.clone` before editing.

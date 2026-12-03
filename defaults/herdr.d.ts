@@ -221,6 +221,9 @@ export interface PaneInfo {
   terminal: string | null;
   mod?: string;
   tab: string;
+  /** The terminal shown in this pane for now (`terminal.show`), in place of its own, or null.
+   *  `terminal` stays the pane's own terminal. Not set for mod panes. */
+  shown?: string | null;
   /** The pane's split slot as fractions of the tab's pane area, from 0 to 1.
    *  Uses split weights, not window pixels or chrome. Pixel sizes count as unset weights.
    *  Includes inactive tabs and uses the unzoomed layout. Null without a split slot.
