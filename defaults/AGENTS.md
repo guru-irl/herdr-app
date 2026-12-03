@@ -1433,6 +1433,7 @@ All of it is in `herdr.d.ts`. In short:
   text, widths and wraps for copy-mode motions and searches, or returns null without
   an attached view. Reading rows does not subscribe to terminal output.
   `panes()[i].rect` gives the pane's split slot as fractions of its tab's pane area, even in an inactive or zoomed tab. It is `null` without a split slot. A divider drag publishes updated rectangles on release, not on mouse movement.
+  `panes()[i].shown` names the terminal `terminal.show` put in that pane in place of its own, or is `null`; `terminal` stays the pane's own. A pane header can describe what the pane shows from it.
   For composition navigation: `run("pane.focus", {terminal: nextAddress})`.
   Terminal copy/paste and implicit right-click routing follow the focused block.
 - Floating: `placement()` (null unless this copy floats).
