@@ -270,6 +270,11 @@ unsafe fn build_classes() {
             );
 
             decl.add_method(
+                sel!(mouseDownCanMoveWindow),
+                mouse_down_can_move_window as extern "C" fn(_, Sel) -> Bool,
+            );
+
+            decl.add_method(
                 sel!(characterIndexForPoint:),
                 character_index_for_point as extern "C" fn(_, Sel, NSPoint) -> NSUInteger,
             );
@@ -2467,11 +2472,15 @@ impl PlatformWindow for MacWindow {
     }
 
     fn start_window_move(&self) {
-        let this = self.0.lock();
-        if this.simple_fullscreen_state.is_some() {
-            return;
-        }
-        let window = this.native_window;
+        // Release the state lock before calling AppKit, as `minimize` does: AppKit may ask
+        // the view's `mouseDownCanMoveWindow`, which locks the state too.
+        let window = {
+            let this = self.0.lock();
+            if this.simple_fullscreen_state.is_some() {
+                return;
+            }
+            this.native_window
+        };
 
         unsafe {
             let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
@@ -4012,6 +4021,22 @@ extern "C" fn opaque_rect_for_window_move_when_in_titlebar(this: &AnyObject, _: 
         unsafe { msg_send![this, bounds] }
     } else {
         zero_rect
+    }
+}
+
+// AppKit also asks the view under the pointer whether a press in the titlebar may move
+// the window, and NSView says yes for any view that isn't opaque. A blurred or
+// transparent window's view isn't, so a press-drag on content drawn where the titlebar
+// would be (a pane header, say) moved the window despite the opaque rect above. Windows
+// that own their titlebar drag keep every press; their drag nodes move the window
+// through [`Window::start_window_move`].
+extern "C" fn mouse_down_can_move_window(this: &AnyObject, _: Sel) -> Bool {
+    let window_state = unsafe { get_window_state(this) };
+    let app_owns_titlebar_drag = window_state.as_ref().lock().app_owns_titlebar_drag;
+    if app_owns_titlebar_drag {
+        Bool::NO
+    } else {
+        unsafe { msg_send![super(this, class!(NSView)), mouseDownCanMoveWindow] }
     }
 }
 
