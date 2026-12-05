@@ -399,6 +399,21 @@ impl Model {
         Ok(())
     }
 
+    /// Flips the immediate split container of `pane` between horizontal (row)
+    /// and vertical (column), like Hyprland's togglesplit. Unzooms if zoomed.
+    pub fn toggle_split(&mut self, pane: &str) -> Result<bool, String> {
+        let is_pane = self.tab_of(pane).and_then(|c| c.root.find(pane)).is_some_and(Node::is_pane);
+        if !is_pane {
+            return Err(format!("no pane {pane:?}"));
+        }
+        let Some(c) = self.tab_of_mut(pane) else { return Err(format!("no pane {pane:?}")) };
+        if !c.root.toggle_split(pane) {
+            return Ok(false);
+        }
+        c.zoomed = None;
+        Ok(true)
+    }
+
     /// Removes a pane. Returns what else closed: the tab, and the space if it was its last.
     pub fn remove_pane(&mut self, pane_id: &str) -> (bool, bool) {
         let Some(c) = self.tab_of_mut(pane_id) else { return (false, false) };
@@ -999,6 +1014,36 @@ mod tests {
             assert_eq!(pane_order(&m, "c2"), ["x4"], "{pane} {target}");
             assert_eq!(m.focused_pane().as_deref(), Some("x1"), "{pane} {target}");
         }
+    }
+
+    #[test]
+    fn toggle_split_flips_immediate_parent_axis_and_handles_nested_and_lone_panes() {
+        let mut m = model_with_one();
+        // Lone pane is a no-op returning Ok(false).
+        assert_eq!(m.toggle_split("x1"), Ok(false));
+        assert_eq!(m.toggle_split("nope"), Err("no pane \"nope\"".into()));
+
+        // Two panes side-by-side (Row) flip to stacked (Column) and back, preserving focus and terminals.
+        assert!(m.split("x1", Axis::Row, "x2", "t2"));
+        assert_eq!(m.tab("c1").unwrap().root.axis(), Some(Axis::Row));
+        m.toggle_zoom("x2");
+        assert!(m.tab("c1").unwrap().zoomed.is_some());
+        assert_eq!(m.toggle_split("x2"), Ok(true));
+        assert_eq!(m.tab("c1").unwrap().root.axis(), Some(Axis::Column));
+        assert!(m.tab("c1").unwrap().zoomed.is_none());
+        assert_eq!(m.focused_pane().as_deref(), Some("x2"));
+        assert_eq!(pane_order(&m, "c1"), ["x1", "x2"]);
+        assert_eq!(m.toggle_split("x1"), Ok(true));
+        assert_eq!(m.tab("c1").unwrap().root.axis(), Some(Axis::Row));
+
+        // Nested split: flipping x3 flips only the inner container, leaving the outer Row intact.
+        assert!(m.split("x2", Axis::Column, "x3", "t3"));
+        assert_eq!(m.tab("c1").unwrap().root.axis(), Some(Axis::Row));
+        assert_eq!(m.tab("c1").unwrap().root.parent_of("x3").unwrap().axis(), Some(Axis::Column));
+        assert_eq!(m.toggle_split("x3"), Ok(true));
+        assert_eq!(m.tab("c1").unwrap().root.axis(), Some(Axis::Row));
+        assert_eq!(m.tab("c1").unwrap().root.parent_of("x3").unwrap().axis(), Some(Axis::Row));
+        assert_eq!(pane_order(&m, "c1"), ["x1", "x2", "x3"]);
     }
 
     #[test]
