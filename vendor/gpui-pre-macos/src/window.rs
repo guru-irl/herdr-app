@@ -707,6 +707,8 @@ struct MacWindowState {
     // the titlebar or delay titlebar clicks (a delay first observed on macOS 27). Such
     // windows draw their own titlebar and move the window via `start_window_move`.
     app_owns_titlebar_drag: bool,
+    square_corners: bool,
+    titled_style_mask: NSWindowStyleMask,
     fullscreen_restore_bounds: Bounds<Pixels>,
     is_exiting_fullscreen: bool,
     simple_fullscreen_state: Option<SimpleFullscreenState>,
@@ -754,9 +756,19 @@ impl MacWindowState {
                 let container_height =
                     button_height + traffic_light_position.y + traffic_light_position.y;
 
+                // Keep a positive titlebar container height anchored at the top of the
+                // window. Negative y (used to hide traffic lights off-window) otherwise
+                // flips the container above the window, causing NSThemeFrame's titlebar
+                // opaque-subview check to skip _opaqueRectForWindowMoveWhenInTitlebar.
                 let mut titlebar_frame = titlebar_container.frame();
-                titlebar_frame.size.height = container_height.to_f64();
-                titlebar_frame.origin.y = (window_height - container_height).to_f64();
+                if container_height > px(0.0) {
+                    titlebar_frame.size.height = container_height.to_f64();
+                    titlebar_frame.origin.y = (window_height - container_height).to_f64();
+                } else if let Some(saved) = self.traffic_light_frames {
+                    titlebar_frame.size.height = saved.titlebar.size.height;
+                    titlebar_frame.origin.y =
+                        f64::from(window_height) - saved.titlebar.size.height;
+                }
 
                 let minimize_x = traffic_light_position.x + button_width + button_padding;
                 let zoom_x = minimize_x + button_width + button_padding;
@@ -1146,6 +1158,8 @@ impl MacWindow {
                 external_files_dragged: false,
                 first_mouse: false,
                 app_owns_titlebar_drag,
+                square_corners: false,
+                titled_style_mask: style_mask,
                 fullscreen_restore_bounds: Bounds::default(),
                 is_exiting_fullscreen: false,
                 simple_fullscreen_state: None,
@@ -1641,6 +1655,67 @@ impl PlatformWindow for MacWindow {
         let mut state = self.0.lock();
         state.traffic_light_position = Some(position);
         state.move_traffic_light();
+    }
+
+    fn set_square_corners(&self, square: bool) {
+        let mut state = self.0.lock();
+        if state.square_corners == square
+            || state.is_fullscreen()
+            || state.simple_fullscreen_state.is_some()
+        {
+            return;
+        }
+        state.square_corners = square;
+        let native_window = state.native_window;
+        let native_view = state.native_view.as_ptr() as id;
+        let transparent_titlebar = state.transparent_titlebar;
+        let background_appearance = state.background_appearance;
+        let target_mask = if square {
+            let mut m = NSWindowStyleMask::NSBorderlessWindowMask;
+            if state
+                .titled_style_mask
+                .contains(NSWindowStyleMask::NSResizableWindowMask)
+            {
+                m |= NSWindowStyleMask::NSResizableWindowMask;
+            }
+            if state
+                .titled_style_mask
+                .contains(NSWindowStyleMask::NSClosableWindowMask)
+            {
+                m |= NSWindowStyleMask::NSClosableWindowMask;
+            }
+            if state
+                .titled_style_mask
+                .contains(NSWindowStyleMask::NSMiniaturizableWindowMask)
+            {
+                m |= NSWindowStyleMask::NSMiniaturizableWindowMask;
+            }
+            m
+        } else {
+            state.titled_style_mask
+        };
+        drop(state);
+
+        unsafe {
+            let frame = NSWindow::frame(native_window);
+            let was_key: BOOL = msg_send![native_window, isKeyWindow];
+            native_window.setStyleMask_(target_mask);
+            native_window.setFrame_display_(frame, YES);
+            let _: () = msg_send![native_window, setHasShadow: YES];
+            if !square && transparent_titlebar {
+                native_window.setTitlebarAppearsTransparent_(YES);
+                native_window.setTitleVisibility_(NSWindowTitleVisibility::NSWindowTitleHidden);
+            }
+            if was_key == YES {
+                native_window.makeKeyAndOrderFront_(nil);
+                native_window.makeFirstResponder_(native_view);
+            }
+        }
+        // Reapply background appearance (opaque/color/blur) and traffic lights after style mask swap.
+        self.set_background_appearance(background_appearance);
+        if !square {
+            self.0.lock().move_traffic_light();
+        }
     }
 
     fn scale_factor(&self) -> f32 {
@@ -3465,7 +3540,9 @@ fn get_frame(this: &Object) -> NSRect {
         let mut frame = NSWindow::frame(lock.native_window);
         let content_layout_rect: CGRect = msg_send![lock.native_window, contentLayoutRect];
         let style_mask: NSWindowStyleMask = msg_send![lock.native_window, styleMask];
-        if !style_mask.contains(NSWindowStyleMask::NSFullSizeContentViewWindowMask) {
+        if style_mask.contains(NSWindowStyleMask::NSTitledWindowMask)
+            && !style_mask.contains(NSWindowStyleMask::NSFullSizeContentViewWindowMask)
+        {
             frame.origin.y -= frame.size.height - content_layout_rect.size.height;
         }
         frame

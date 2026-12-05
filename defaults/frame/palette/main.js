@@ -339,7 +339,7 @@ export default class Palette extends View {
     }
     this.scroll = Math.max(0, Math.min(this.scroll, this.maxScroll));
     const key = (k) =>
-      h_flex().gap(3).children(keyParts(k).map((p) => div().px(5).rounded(4).border_1().border_color(t.border).bg(t.raised).text_size(11).text_color(t.dim).child(p)));
+      h_flex().gap(3).children(keyParts(k).map((p) => div().px(5).rounded(0).border_1().border_color(t.border).bg(t.raised).text_size(11).text_color(t.dim).child(p)));
     // In a scrolling list each item is placed at its edges from the model
     // above, not stacked: GPUI rounds every height to whole pixels, and a
     // stack of rounded heights drifts away from the model (19 px at zoom 1.3
@@ -363,7 +363,7 @@ export default class Palette extends View {
           .px(10)
           .gap(10)
           .items_center()
-          .rounded(7)
+          .rounded(0)
           .cursor_pointer()
           .text_size(12.8)
           .when(on, (el) => el.bg(t.selected))
@@ -401,7 +401,7 @@ export default class Palette extends View {
           .px(10)
           .gap(10)
           .items_center()
-          .rounded(9)
+          .rounded(0)
           .border_1()
           .border_color(t.accent)
           .bg(t.background)

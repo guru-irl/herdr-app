@@ -2975,6 +2975,13 @@ impl Window {
         self.platform_window.set_traffic_light_position(position);
     }
 
+    /// Toggles square (unrounded) window corners on macOS by switching between
+    /// borderless-resizable and titled style masks.
+    #[cfg(target_os = "macos")]
+    pub fn set_square_corners(&self, square: bool) {
+        self.platform_window.set_square_corners(square);
+    }
+
     /// Sets the application identifier.
     pub fn set_app_id(&mut self, app_id: &str) {
         self.platform_window.set_app_id(app_id);

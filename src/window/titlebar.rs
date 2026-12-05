@@ -40,7 +40,7 @@ impl AppWindow {
 
     /// Makes the window match the shown layout's title bar. Cheap; runs on every render.
     pub(super) fn apply_titlebar(&mut self, window: &mut Window) {
-        let want = (self.titlebar(), self.chrome.traffic_lights);
+        let want = (self.titlebar(), self.chrome.traffic_lights, self.chrome.radius);
         if self.titlebar_applied == Some(want) {
             return;
         }
@@ -49,11 +49,16 @@ impl AppWindow {
         let _ = window;
         #[cfg(target_os = "macos")]
         {
-            let [x, y] = match want {
-                (Titlebar::Layout, Some(at)) => at,
-                _ => MAC_LIGHTS,
-            };
-            window.set_traffic_light_position(point(px(x), px(y)));
+            let square = want.0 == Titlebar::Layout
+                && (want.2 == Some(0.0) || want.1.is_some_and(|[x, y]| x < 0.0 || y < 0.0));
+            window.set_square_corners(square);
+            if !square {
+                let [x, y] = match (want.0, want.1) {
+                    (Titlebar::Layout, Some(at)) => at,
+                    _ => MAC_LIGHTS,
+                };
+                window.set_traffic_light_position(point(px(x), px(y)));
+            }
         }
         #[cfg(not(any(target_os = "macos", windows)))]
         window.request_decorations(match want.0 {

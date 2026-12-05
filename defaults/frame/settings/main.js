@@ -182,7 +182,7 @@ export default class Settings extends View {
       .id(id)
       .px(12)
       .py(5)
-      .rounded(7)
+      .rounded(0)
       .border_1()
       .border_color(t.border)
       .bg(t.raised)
@@ -212,7 +212,7 @@ export default class Settings extends View {
         .child(label);
     return h_flex()
       .items_center()
-      .rounded(7)
+      .rounded(0)
       .border_1()
       .border_color(t.border)
       .bg(t.raised)
@@ -227,14 +227,14 @@ export default class Settings extends View {
       .id(id)
       .w(36)
       .h(20)
-      .rounded(10)
+      .rounded(0)
       .p(2)
       .cursor_pointer()
       .bg(on ? t.accent : t.hover)
       .flex()
       .when(on, (el) => el.justify_end())
       .on_click(onClick)
-      .child(div().w(16).h(16).rounded(8).bg(on ? t.accent_foreground : t.muted));
+      .child(div().w(16).h(16).rounded(0).bg(on ? t.accent_foreground : t.muted));
   }
 
   // Look -----------------------------------------------------------------
@@ -243,26 +243,26 @@ export default class Settings extends View {
   preview(t, name) {
     const row = () => div().flex().flex_row();
     const col = () => div().flex().flex_col();
-    const term = (bg = t.background, edge = t.border) => div().flex_1().rounded(2).bg(bg).border_1().border_color(edge);
-    const line = (w, c = t.dim) => div().h(3).w(w).flex_none().rounded(2).bg(c);
+    const term = (bg = t.background, edge = t.border) => div().flex_1().rounded(0).bg(bg).border_1().border_color(edge);
+    const line = (w, c = t.dim) => div().h(3).w(w).flex_none().rounded(0).bg(c);
     const lines = (n, c) => col().gap(4).p(5).children([...Array(n)].map((_, i) => line(i % 2 ? 22 : 32, c)));
-    const frame = (el) => el.size_full().rounded(6).overflow_hidden().border_1().border_color(t.border).bg(t.surface);
+    const frame = (el) => el.size_full().rounded(0).overflow_hidden().border_1().border_color(t.border).bg(t.surface);
     if (name === "main")
       return frame(row())
         .child(col().w(42).border_r(1).border_color(t.border).child(lines(4)))
         .child(
           col()
             .flex_1()
-            .child(row().h(11).gap(2).p(2).border_b(1).border_color(t.border).child(div().w(20).rounded(2).bg(t.accent)).child(div().w(16).rounded(2).bg(t.raised)).child(div().w(16).rounded(2).bg(t.raised)))
+            .child(row().h(11).gap(2).p(2).border_b(1).border_color(t.border).child(div().w(20).rounded(0).bg(t.accent)).child(div().w(16).rounded(0).bg(t.raised)).child(div().w(16).rounded(0).bg(t.raised)))
             .child(row().flex_1().p(4).gap(3).child(term()).child(term())),
         );
     if (name === "terminals") {
-      const card = () => col().flex_1().rounded(4).border_1().border_color("#2c2f34").bg("#17191c").child(row().h(7).px(3).items_center().border_b(1).border_color("#25282c").child(line(14, "#5d6168")));
+      const card = () => col().flex_1().rounded(0).border_1().border_color("#2c2f34").bg("#17191c").child(row().h(7).px(3).items_center().border_b(1).border_color("#25282c").child(line(14, "#5d6168")));
       return frame(col())
         .bg("#131619")
         .p(4)
         .gap(4)
-        .child(row().h(10).gap(3).p(1).rounded(4).bg("#1d1f22").child(div().w(30).rounded(3).bg("#34373c").border_1().border_color("#4a4d53")).child(div().w(30)))
+        .child(row().h(10).gap(3).p(1).rounded(0).bg("#1d1f22").child(div().w(30).rounded(0).bg("#34373c").border_1().border_color("#4a4d53")).child(div().w(30)))
         .child(row().flex_1().gap(4).child(card()).child(card()));
     }
     // A layout of the person's own: a plain frame.
@@ -288,7 +288,7 @@ export default class Settings extends View {
             .w(124)
             .gap(6)
             .p(6)
-            .rounded(10)
+            .rounded(0)
             .border_2()
             .border_color(on ? t.accent : "#00000000")
             .bg(on ? t.raised : "#00000000")
@@ -305,7 +305,7 @@ export default class Settings extends View {
                 .overflow_hidden()
                 .child(
                   this.previews[name]
-                    ? image(this.previews[name]).w_full().h(62).rounded(6).border_1().border_color(t.border)
+                    ? image(this.previews[name]).w_full().h(62).rounded(0).border_1().border_color(t.border)
                     : this.preview(t, name),
                 ),
             )
@@ -325,7 +325,7 @@ export default class Settings extends View {
     return h_flex()
       .p(2)
       .gap(2)
-      .rounded(8)
+      .rounded(0)
       .border_1()
       .border_color(t.border)
       .bg(t.background)
@@ -335,7 +335,7 @@ export default class Settings extends View {
             .id(`st-ap-${label}`)
             .px(12)
             .py(4)
-            .rounded(6)
+            .rounded(0)
             .text_size(13)
             .cursor_pointer()
             .when(now === value, (el) => el.bg(t.raised).text_color(t.foreground).border_1().border_color(t.border))
@@ -365,13 +365,13 @@ export default class Settings extends View {
           .map(({ name, colors: c }) => {
           const on = name === current;
           const label = name.replace(/-/g, " ");
-          const dot = (color) => div().w(8).h(8).rounded(4).bg(color);
+          const dot = (color) => div().w(8).h(8).rounded(0).bg(color);
           return v_flex()
             .id(`st-t-${name}`)
             .w(124)
             .gap(6)
             .p(6)
-            .rounded(10)
+            .rounded(0)
             .border_2()
             .border_color(on ? t.accent : "#00000000")
             .cursor_pointer()
@@ -386,11 +386,11 @@ export default class Settings extends View {
                 .w_full()
                 .p(7)
                 .gap(6)
-                .rounded(6)
+                .rounded(0)
                 .border_1()
                 .border_color(t.border)
                 .bg(c.background)
-                .child(div().h(4).w(44).rounded(2).bg(c.terminal_foreground))
+                .child(div().h(4).w(44).rounded(0).bg(c.terminal_foreground))
                 .child(h_flex().gap(4).child(dot(c.accent)).child(dot(c.ansi1)).child(dot(c.ansi2)).child(dot(c.ansi3)).child(dot(c.ansi5))),
             )
             .child(
@@ -414,7 +414,7 @@ export default class Settings extends View {
       .w(220)
       .px(12)
       .py(6)
-      .rounded(7)
+      .rounded(0)
       .border_1()
       .border_color(open ? t.accent : t.border)
       .bg(t.raised)
@@ -450,7 +450,7 @@ export default class Settings extends View {
         .id(id)
         .px(10)
         .py(5)
-        .rounded(6)
+        .rounded(0)
         .cursor_pointer()
         .hover((s) => s.bg(t.hover))
         .on_click(onClick)
@@ -463,7 +463,7 @@ export default class Settings extends View {
         this.handle.focus();
         cx.notify();
       })
-      .rounded(8)
+      .rounded(0)
       .border_1()
       .border_color(t.border)
       .bg(t.background)
@@ -582,7 +582,7 @@ export default class Settings extends View {
           .gap(10)
           .px(12)
           .py(10)
-          .rounded(7)
+          .rounded(0)
           .items_center()
           .cursor_pointer()
           .hover((s) => s.bg(t.hover))
@@ -685,7 +685,7 @@ export default class Settings extends View {
     }
     const row = v_flex().w_full().py(12).gap(8).border_b(1).border_color(t.border)
       .child(h_flex().gap(10).items_center()
-        .child(div().w(7).h(7).flex_none().rounded(4).bg(color))
+        .child(div().w(7).h(7).flex_none().rounded(0).bg(color))
         .child(v_flex().flex_1().min_w(0).gap(3)
           .child(div().text_size(14).text_color(t.foreground).child(m.name))
           .child(div().text_size(12.5).text_color(t.dim).child(`${m.target ?? ""} · ${state} · ${m.version ? `hc ${m.version}` : "hc version unknown"}`)))
@@ -714,7 +714,7 @@ export default class Settings extends View {
       else row.child(v_flex().gap(6)
         .child(div().text_size(12).text_color(t.dim).child("New name (addresses using the old name stop working)"))
         .child(h_flex().gap(6).items_center()
-          .child(Input.new(this.renameInput).flex_1().min_w(0).h(32).px(10).rounded(7).border_1().border_color(this.renameFocused ? t.accent : t.input).bg(t.background).text_size(13).text_color(t.foreground))
+          .child(Input.new(this.renameInput).flex_1().min_w(0).h(32).px(10).rounded(0).border_1().border_color(this.renameFocused ? t.accent : t.input).bg(t.background).text_size(13).text_color(t.foreground))
           .child(cancel).child(this.button(t, `st-m-save-${m.name}`, "Save", (_e, cx) => this.machineAction(m.name, "rename", cx, edit.name)))));
     }
     if (result) row.child(div().text_size(12.5).text_color(result.ok ? t.ansi2 : t.blocked).child(result.message));
@@ -726,7 +726,7 @@ export default class Settings extends View {
     return v_flex().w_full()
       .child(this.heading(t, "Machines"))
       .child(div().pb(8).text_size(12.5).line_height("18px").text_color(t.dim).child("Your computers, reached over ssh. Their terminals keep running when you disconnect."))
-      .child(this.row(t, "This computer", `Connected · ${version ? `hc ${version}` : "hc version unknown"}`, div().w(7).h(7).rounded(4).bg(t.ansi2)))
+      .child(this.row(t, "This computer", `Connected · ${version ? `hc ${version}` : "hc version unknown"}`, div().w(7).h(7).rounded(0).bg(t.ansi2)))
       .children((this.machineList ?? []).map((m) => this.machineRow(t, m, version)))
       .when(this.machineList === null && !this.machineError, (el) => el.child(h_flex().py(14).gap(8).items_center().child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(12.5).text_color(t.dim).child("Reading machines…"))))
       .when(this.machineList?.length === 0, (el) => el.child(div().py(14).text_size(12.5).text_color(t.dim).child("No other machines yet.")))
@@ -785,7 +785,7 @@ export default class Settings extends View {
                 cx.notify();
               });
     const primary = (id, label, f) =>
-      div().id(id).px(12).py(5).rounded(7).cursor_pointer().bg(t.accent).text_color(t.accent_foreground).text_size(13).font_semibold().hover((s) => s.opacity(0.9)).on_click(f).child(label);
+      div().id(id).px(12).py(5).rounded(0).cursor_pointer().bg(t.accent).text_color(t.accent_foreground).text_size(13).font_semibold().hover((s) => s.opacity(0.9)).on_click(f).child(label);
     const app = !u.app.updates
       ? ["A build from source: it updates with git, not here.", null]
       : u.app.ready
@@ -833,7 +833,7 @@ export default class Settings extends View {
           .mt(4)
           .w_full()
           .p(10)
-          .rounded(8)
+          .rounded(0)
           .border_1()
           .border_color(t.border)
           .bg(t.background)
@@ -904,7 +904,7 @@ export default class Settings extends View {
             .px(10)
             .py(7)
             .items_center()
-            .rounded(7)
+            .rounded(0)
             .cursor_pointer()
             .bg(on ? t.raised : "#00000000")
             .hover((st) => st.bg(t.raised))
@@ -918,7 +918,7 @@ export default class Settings extends View {
             })
             .child(svg(I(s.icon)).size(15).text_color(on ? t.accent : t.dim))
             .child(div().flex_1().text_size(13.5).text_color(on ? t.foreground : t.muted).child(s.title))
-            .when(s.id === "updates" && waiting, (el) => el.child(div().w(7).h(7).rounded(4).bg(t.accent)));
+            .when(s.id === "updates" && waiting, (el) => el.child(div().w(7).h(7).rounded(0).bg(t.accent)));
         }),
       );
     return h_flex()
