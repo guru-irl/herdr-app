@@ -92,6 +92,9 @@ the same tab. Give `direction` or `target`, not both. Focus stays with the same 
 herdr-app do pane.swap '{"pane":"p12","target":"p14"}'
 ```
 
+`pane.toggle_split {pane?}` flips the immediate split container containing
+`pane` (default: the focused one) between side-by-side (row) and stacked (column).
+
 `terminal.send_key {keys, terminal?}` sends one key such as `ctrl-b` in keys.json
 syntax. It defaults to the focused terminal, requires an attached view, and uses
 the program's current keyboard mode and the same connection as typing.

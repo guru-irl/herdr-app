@@ -981,6 +981,34 @@ impl Node {
         }
         true
     }
+
+    /// Flips the immediate split container of `target` between row and column.
+    /// Returns false when `target` is not in a multi-child split container (e.g. a lone pane).
+    pub fn toggle_split(&mut self, target: &str) -> bool {
+        let Some(parent_id) = self.parent_of(target).map(|p| p.id.clone()) else {
+            return false;
+        };
+        let Some(parent) = self.find_mut(&parent_id) else {
+            return false;
+        };
+        if parent.children().len() < 2 {
+            return false;
+        }
+        match std::mem::replace(&mut parent.kind, Kind::Row { children: vec![] }) {
+            Kind::Row { children } => {
+                parent.kind = Kind::Column { children };
+                true
+            }
+            Kind::Column { children } => {
+                parent.kind = Kind::Row { children };
+                true
+            }
+            other => {
+                parent.kind = other;
+                false
+            }
+        }
+    }
 }
 
 fn active_child<'a>(children: &'a [Node], active: Option<&str>) -> Option<&'a Node> {
