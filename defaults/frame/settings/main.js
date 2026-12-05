@@ -176,7 +176,7 @@ export default class Settings extends View {
   }
 
   card(t, rows) {
-    return this.rows(t, rows).rounded(11).border_1().border_color(t.border).bg(t.surface);
+    return this.rows(t, rows).rounded(0).border_1().border_color(t.border).bg(t.surface);
   }
 
   group(t, title, rows, caption) {
@@ -213,7 +213,7 @@ export default class Settings extends View {
       .id(id)
       .px(12)
       .py(5)
-      .rounded(7)
+      .rounded(0)
       .border_1()
       .border_color(t.border)
       .bg(t.raised)
@@ -243,7 +243,7 @@ export default class Settings extends View {
         .child(label);
     return h_flex()
       .items_center()
-      .rounded(7)
+      .rounded(0)
       .border_1()
       .border_color(t.border)
       .bg(t.raised)
@@ -258,14 +258,14 @@ export default class Settings extends View {
       .id(id)
       .w(36)
       .h(20)
-      .rounded(10)
+      .rounded(0)
       .p(2)
       .cursor_pointer()
       .bg(on ? t.accent : t.hover)
       .flex()
       .when(on, (el) => el.justify_end())
       .on_click(onClick)
-      .child(div().w(16).h(16).rounded(8).bg(on ? t.accent_foreground : t.muted));
+      .child(div().w(16).h(16).rounded(0).bg(on ? t.accent_foreground : t.muted));
   }
 
   // Look -----------------------------------------------------------------
@@ -274,10 +274,10 @@ export default class Settings extends View {
   preview(t, name) {
     const row = () => div().flex().flex_row();
     const col = () => div().flex().flex_col();
-    const term = (bg = t.background, edge = t.border) => div().flex_1().rounded(2).bg(bg).border_1().border_color(edge);
-    const line = (w, c = t.dim) => div().h(3).w(w).flex_none().rounded(2).bg(c);
+    const term = (bg = t.background, edge = t.border) => div().flex_1().rounded(0).bg(bg).border_1().border_color(edge);
+    const line = (w, c = t.dim) => div().h(3).w(w).flex_none().rounded(0).bg(c);
     const lines = (n, c) => col().gap(4).p(5).children([...Array(n)].map((_, i) => line(i % 2 ? 22 : 32, c)));
-    const frame = (el) => el.size_full().rounded(6).overflow_hidden().border_1().border_color(t.border).bg(t.surface);
+    const frame = (el) => el.size_full().rounded(0).overflow_hidden().border_1().border_color(t.border).bg(t.surface);
     if (name === "main")
       return frame(row()).bg(t.chrome)
         .child(col().w(36).child(lines(4)))
@@ -285,16 +285,16 @@ export default class Settings extends View {
           .child(row().h(14).items_end().gap(4).pl(8)
             .child(div().w(24).h(10).rounded_t(3).bg(t.background))
             .child(line(14).self_center()))
-          .child(row().flex_1().rounded(3).overflow_hidden().bg(t.background)
+          .child(row().flex_1().rounded(0).overflow_hidden().bg(t.background)
             .child(col().flex_1().border_r(1).border_color(t.border).child(lines(2)))
             .child(col().flex_1().child(lines(2)))));
     if (name === "terminals") {
-      const card = () => col().flex_1().rounded(4).border_1().border_color("#2c2f34").bg("#17191c").child(row().h(7).px(3).items_center().border_b(1).border_color("#25282c").child(line(14, "#5d6168")));
+      const card = () => col().flex_1().rounded(0).border_1().border_color("#2c2f34").bg("#17191c").child(row().h(7).px(3).items_center().border_b(1).border_color("#25282c").child(line(14, "#5d6168")));
       return frame(col())
         .bg("#131619")
         .p(4)
         .gap(4)
-        .child(row().h(10).gap(3).p(1).rounded(4).bg("#1d1f22").child(div().w(30).rounded(3).bg("#34373c").border_1().border_color("#4a4d53")).child(div().w(30)))
+        .child(row().h(10).gap(3).p(1).rounded(0).bg("#1d1f22").child(div().w(30).rounded(0).bg("#34373c").border_1().border_color("#4a4d53")).child(div().w(30)))
         .child(row().flex_1().gap(4).child(card()).child(card()));
     }
     // A layout of the person's own: a plain frame.
@@ -302,7 +302,7 @@ export default class Settings extends View {
   }
 
   pickerTile(t, selected) {
-    return v_flex().gap(4).p(3).rounded(8).border_2()
+    return v_flex().gap(4).p(3).rounded(0).border_2()
       .border_color(selected ? t.accent : "#00000000")
       .cursor_pointer()
       .hover((s) => s.bg(t.hover));
@@ -315,7 +315,7 @@ export default class Settings extends View {
   layoutThumbnail(t, name, height) {
     const preview = this.previews[name];
     return div().w_full().h(height).overflow_hidden()
-      .child(preview ? image(preview).w_full().h(height).rounded(6).border_1().border_color(t.border) : this.preview(t, name));
+      .child(preview ? image(preview).w_full().h(height).rounded(0).border_1().border_color(t.border) : this.preview(t, name));
   }
 
   layoutTile(t, name, selected, title) {
@@ -346,7 +346,7 @@ export default class Settings extends View {
       .child(v_flex().flex_grow(1).flex_basis(125).min_w(0).gap(5)
         .child(h_flex().items_center().flex_wrap().gap(8)
           .child(div().text_size(15).font_semibold().text_color(t.foreground).child(title))
-          .child(div().px(7).py(2).rounded(6).bg(t.hover).text_size(11).font_medium().text_color(t.accent).child("In use")))
+          .child(div().px(7).py(2).rounded(0).bg(t.hover).text_size(11).font_medium().text_color(t.accent).child("In use")))
         .when(!options, (el) => el.child(div().text_size(12).text_color(t.muted).child("This layout has no options."))));
     return v_flex().w_full().gap(26)
       .child(this.group(t, "Layout", options ? [active, options] : [active]))
@@ -415,7 +415,7 @@ export default class Settings extends View {
       .flex_wrap()
       .p(2)
       .gap(2)
-      .rounded(8)
+      .rounded(0)
       .border_1()
       .border_color(t.border)
       .bg(t.background)
@@ -429,7 +429,7 @@ export default class Settings extends View {
             .tooltip(label)
             .px(12)
             .py(4)
-            .rounded(6)
+            .rounded(0)
             .text_size(13)
             .when(selected === value, (el) => el.bg(t.raised).text_color(t.foreground).border_1().border_color(t.border))
             .when(selected !== value, (el) => el.text_color(enabled ? t.muted : t.dim))
@@ -445,7 +445,7 @@ export default class Settings extends View {
     return h_flex()
       .p(2)
       .gap(2)
-      .rounded(8)
+      .rounded(0)
       .border_1()
       .border_color(t.border)
       .bg(t.background)
@@ -455,7 +455,7 @@ export default class Settings extends View {
             .id(`${id}-${label}`)
             .px(12)
             .py(4)
-            .rounded(6)
+            .rounded(0)
             .text_size(13)
             .cursor_pointer()
             .when(current === value, (el) => el.bg(t.raised).text_color(t.foreground).border_1().border_color(t.border))
@@ -489,7 +489,7 @@ export default class Settings extends View {
           .map(({ name, colors: c }) => {
           const on = name === current;
           const label = name.replace(/[-_]+/g, " ").replace(/(^|\s)\p{L}/gu, (initial) => initial.toUpperCase());
-          const dot = (color) => div().w(6).h(6).rounded(3).bg(color);
+          const dot = (color) => div().w(6).h(6).rounded(0).bg(color);
           return this.pickerTile(t, on)
             .id(`st-t-${name}`)
             .role("button")
@@ -508,11 +508,11 @@ export default class Settings extends View {
                 .p(5)
                 .justify_end()
                 .gap(3)
-                .rounded(6)
+                .rounded(0)
                 .border_1()
                 .border_color(t.border)
                 .bg(c.background)
-                .child(div().h(3).w(36).rounded(2).bg(c.terminal_foreground))
+                .child(div().h(3).w(36).rounded(0).bg(c.terminal_foreground))
                 .child(h_flex().gap(4).child(dot(c.accent)).child(dot(c.ansi1)).child(dot(c.ansi2)).child(dot(c.ansi3)).child(dot(c.ansi5))),
             )
             .child(
@@ -531,7 +531,7 @@ export default class Settings extends View {
       .max_w_full()
       .px(12)
       .py(6)
-      .rounded(7)
+      .rounded(0)
       .border_1()
       .border_color(open ? t.accent : t.border)
       .bg(t.raised)
@@ -567,7 +567,7 @@ export default class Settings extends View {
         .id(id)
         .px(10)
         .py(5)
-        .rounded(6)
+        .rounded(0)
         .cursor_pointer()
         .hover((s) => s.bg(t.hover))
         .on_click(onClick)
@@ -580,7 +580,7 @@ export default class Settings extends View {
         this.handle.focus();
         cx.notify();
       })
-      .rounded(8)
+      .rounded(0)
       .border_1()
       .border_color(t.border)
       .bg(t.background)
@@ -804,7 +804,7 @@ export default class Settings extends View {
     }
     const row = v_flex().w_full().min_h(52).px(16).py(12).gap(8)
       .child(h_flex().gap(10).items_center().flex_wrap()
-        .child(div().w(7).h(7).flex_none().rounded(4).bg(color))
+        .child(div().w(7).h(7).flex_none().rounded(0).bg(color))
         .child(v_flex().flex_grow(1).flex_basis(130).min_w(0).gap(3)
           .child(div().text_size(13.5).text_color(t.foreground).child(m.name))
           .child(div().text_size(12).line_height("17px").text_color(t.muted).child(`${m.target ?? ""} · ${state} · ${m.version ? `hc ${m.version}` : "hc version unknown"}`)))
@@ -833,7 +833,7 @@ export default class Settings extends View {
       else row.child(v_flex().gap(6)
         .child(div().text_size(12).text_color(t.dim).child("New name (addresses using the old name stop working)"))
         .child(h_flex().gap(6).items_center()
-          .child(Input.new(this.renameInput).flex_1().min_w(0).h(32).px(10).rounded(7).border_1().border_color(this.renameFocused ? t.accent : t.input).bg(t.background).text_size(13).text_color(t.foreground))
+          .child(Input.new(this.renameInput).flex_1().min_w(0).h(32).px(10).rounded(0).border_1().border_color(this.renameFocused ? t.accent : t.input).bg(t.background).text_size(13).text_color(t.foreground))
           .child(cancel).child(this.button(t, `st-m-save-${m.name}`, "Save", (_e, cx) => this.machineAction(m.name, "rename", cx, edit.name)))));
     }
     if (result) row.child(div().text_size(12.5).text_color(result.ok ? t.ansi2 : t.blocked).child(result.message));
@@ -866,7 +866,7 @@ export default class Settings extends View {
       .gap(8)
       .items_center()
       .justify_between()
-      .rounded(7)
+      .rounded(0)
       .border_1()
       .border_color(open ? t.accent : t.border)
       .bg(t.raised)
@@ -893,7 +893,7 @@ export default class Settings extends View {
       .min_w(140)
       .mt(4)
       .p(4)
-      .rounded(8)
+      .rounded(0)
       .border_1()
       .border_color(t.border)
       .bg(t.popover)
@@ -908,7 +908,7 @@ export default class Settings extends View {
             .gap(12)
             .items_center()
             .justify_between()
-            .rounded(6)
+            .rounded(0)
             .cursor_pointer()
             .hover((s) => s.bg(t.hover))
             .on_click((_e, cx) => this.selectWsl(value, cx))
@@ -930,7 +930,7 @@ export default class Settings extends View {
       .id("st-wsl-restart")
       .px(12)
       .py(5)
-      .rounded(7)
+      .rounded(0)
       .cursor_pointer()
       .bg(t.accent)
       .text_color(t.accent_foreground)
@@ -939,7 +939,7 @@ export default class Settings extends View {
       .hover((s) => s.opacity(0.9))
       .on_click(() => run("app.restart"))
       .child("Restart");
-    const statusDot = div().w(7).h(7).rounded(4).bg(t.ansi2);
+    const statusDot = div().w(7).h(7).rounded(0).bg(t.ansi2);
     const localControl = hasWsl
       ? h_flex()
           .gap(8)
@@ -1006,7 +1006,7 @@ export default class Settings extends View {
           cx.notify();
         });
     const primary = (id, label, f) =>
-      div().id(id).px(12).py(5).rounded(7).cursor_pointer().bg(t.accent).text_color(t.accent_foreground).text_size(13).font_semibold().hover((s) => s.opacity(0.9)).on_click(f).child(label);
+      div().id(id).px(12).py(5).rounded(0).cursor_pointer().bg(t.accent).text_color(t.accent_foreground).text_size(13).font_semibold().hover((s) => s.opacity(0.9)).on_click(f).child(label);
     const disabled = "Updates are turned off by HERDR_APP_NO_UPDATE.";
     const ready = !u.off_because && a.updates && a.ready;
     const staged = !ready ? null : u.mode === "auto"
@@ -1087,7 +1087,7 @@ export default class Settings extends View {
           .w_full()
           .min_w(0)
           .p(10)
-          .rounded(8)
+          .rounded(0)
           .border_1()
           .border_color(t.border)
           .bg(t.background)
@@ -1153,7 +1153,7 @@ export default class Settings extends View {
             .px(10)
             .py(7)
             .items_center()
-            .rounded(7)
+            .rounded(0)
             .cursor_pointer()
             .bg(on ? t.raised : "#00000000")
             .hover((st) => st.bg(t.hover))
@@ -1167,7 +1167,7 @@ export default class Settings extends View {
             })
             .child(svg(I(s.icon)).size(15).text_color(on ? t.accent : t.dim))
             .child(div().flex_1().text_size(13.5).text_color(on ? t.foreground : t.muted).child(s.title))
-            .when(s.id === "updates" && waiting, (el) => el.child(div().w(7).h(7).rounded(4).bg(t.accent)));
+            .when(s.id === "updates" && waiting, (el) => el.child(div().w(7).h(7).rounded(0).bg(t.accent)));
         }),
       );
     return h_flex()

@@ -18,7 +18,7 @@ export function releaseItems(t, note, { collapsed = false, width = 0, onSizeChan
   const mediaWidth = width / settings().zoom;
   const highlights = note.items.filter(item => !item.fixed);
   for (const item of highlights) {
-    const card = v_flex().w_full().rounded(10).border_1().border_color(t.border).overflow_hidden();
+    const card = v_flex().w_full().rounded(0).border_1().border_color(t.border).overflow_hidden();
     if (!collapsed) for (const media of item.media) {
       card.child(image(media.path).w_full().h(Math.max(1, mediaWidth - 2) * media.height / media.width).flex_none());
     }

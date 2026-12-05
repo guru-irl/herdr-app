@@ -300,7 +300,7 @@ export default class Worktree extends View {
         .h(44)
         .px(10)
         .justify_center()
-        .rounded(7)
+        .rounded(0)
         .cursor_pointer()
         .when(on, (el) => el.bg(t.selected))
         .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
@@ -332,7 +332,7 @@ export default class Worktree extends View {
       .when(Boolean(this.error), (el) => el.child(div().text_color(t.blocked).child(this.error)))
       .when(Boolean(r && this.list), (el) =>
         el
-          .child(Input.new(this.input).h(32).px(10).items_center().rounded(6).border(1).border_color(this.inputFocused ? t.accent : t.input).bg(t.background).text_color(t.foreground))
+          .child(Input.new(this.input).h(32).px(10).items_center().rounded(0).border(1).border_color(this.inputFocused ? t.accent : t.input).bg(t.background).text_color(t.foreground))
           .child(
             div()
               .relative()
@@ -389,7 +389,7 @@ export default class Worktree extends View {
             .h(32)
             .px(10)
             .items_center()
-            .rounded(6)
+            .rounded(0)
             .border(1)
             .border_color(this.inputFocused ? t.accent : t.input)
             .bg(t.background)

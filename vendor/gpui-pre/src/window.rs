@@ -3512,6 +3512,12 @@ impl Window {
         self.platform_window.set_native_titlebar_visibility(visible);
     }
 
+    /// Switches a layout-owned macOS window between square and native corners.
+    #[cfg(target_os = "macos")]
+    pub fn set_square_corners(&self, square: bool) {
+        self.platform_window.set_square_corners(square);
+    }
+
     /// Sets the application identifier.
     pub fn set_app_id(&mut self, app_id: &str) {
         self.platform_window.set_app_id(app_id);

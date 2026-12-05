@@ -1176,7 +1176,7 @@ fn confirm_dialog_background_follows_the_frame_corners(cx: &mut TestAppContext) 
     p["command"] = json!({"name": "space.close", "args": {"id": "s1"}});
     let tree = describe(cx, &staged, "mods/confirm", true, p, updates("current", "current"), None).unwrap();
     let root = tree.lines().find(|l| l.contains(":id[Str(\"confirm\")]")).unwrap();
-    assert!(root.contains(".rounded[Number(8.0)]"), "the dialog background must follow the frame's corners: {root}");
+    assert!(root.contains(".rounded[Number(0.0)]"), "the dialog background must follow the frame's corners: {root}");
 }
 
 #[gpui::test]
