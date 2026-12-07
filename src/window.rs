@@ -6154,7 +6154,9 @@ fn adopt_layout(model: &mut Model, addr: &str, space: &str, ctx: Option<&str>, f
         model.active = active.or_else(|| Some(space.to_owned()));
     } else if let Some(target) = model.tab(&ctx_id).and_then(|tab| tab.root.panes().last().map(|pane| pane.id.clone())) {
         let container = adoption_id(model, "s", addr);
-        model.tab_mut(&ctx_id).unwrap().root.split(&target, Axis::Row, model::pane(&pane, addr), container);
+        let root = &mut model.tab_mut(&ctx_id).unwrap().root;
+        root.append_beside(&target, Axis::Row, model::pane(&pane, addr), container);
+        root.heal_squeezed();
     } else {
         model.add_tab_unselected(space, Tab::new(&ctx_id, "", &pane, addr));
     }

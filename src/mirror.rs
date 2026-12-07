@@ -136,6 +136,9 @@ impl Document {
                 .map(|t| {
                     let mut root = t.root.clone();
                     map_node(&mut root, &map);
+                    // A pane squeezed to nothing (it can't be seen or dragged) gets its share back; the
+                    // healed layout is written back to the document with the next change.
+                    root.heal_squeezed();
                     Tab { id: map(&t.id), name: t.name.clone(), root, focused: None, before: vec![], zoomed: None, settled: None, rest: t.rest.clone() }
                 })
                 .collect(),
@@ -248,6 +251,34 @@ mod tests {
         view.apply(&mut other);
         assert_eq!(other.tab("t").unwrap().zoomed.as_deref(), Some("p"));
         assert_eq!(other.tab("t").unwrap().settled, Some(12));
+    }
+    #[test]
+    fn loading_a_document_heals_a_pane_squeezed_to_nothing() {
+        use crate::layout::Size;
+        let mut m = model();
+        m.split("p", Axis::Row, "p2", "t2");
+        m.split("p2", Axis::Row, "p3", "t3");
+        // What repeated halving left in a real tab: one pane with 99.986% and two with 0.007%.
+        let root = &mut m.tab_mut("t").unwrap().root;
+        for (child, weight) in root.children_mut().unwrap().iter_mut().zip([0.99986f32, 0.00007, 0.00007]) {
+            child.size = Some(Size::Weight { weight });
+        }
+        let doc = Document::capture(&m, None);
+        let mut loaded = Model::default();
+        doc.replace(&mut loaded, None);
+        let weights: Vec<f32> = loaded
+            .tab("t")
+            .unwrap()
+            .root
+            .children()
+            .iter()
+            .map(|c| match c.size {
+                Some(Size::Weight { weight }) => weight,
+                _ => 1.0,
+            })
+            .collect();
+        assert!(weights.iter().all(|w| (w - weights[0]).abs() < 1e-6), "equal again: {weights:?}");
+        assert_ne!(Document::capture(&loaded, None), doc, "the healed layout is what gets written back");
     }
     #[test]
     fn a_single_pane_does_not_restore_zoom() {

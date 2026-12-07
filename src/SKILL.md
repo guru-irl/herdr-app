@@ -146,6 +146,8 @@ while the app home stays on Windows.
 
 A terminal started with hc opts into the window with `herdr.space=<id>`.
 `herdr.tab=<id>` chooses its tab; without it, Herdr creates a tab in that space.
+In a tab that exists, the pane goes after the last one and takes half of the
+widest pane's share, so panes adopted again and again keep a usable size.
 Workers without a label or a pane stay hidden. Do not add labels just to run a
 background worker. Use app commands when the user wants to see a new tab or
 split, hc for orchestration that need not change the screen.

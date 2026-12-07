@@ -347,6 +347,19 @@ impl Model {
         true
     }
 
+    /// Places a live terminal that has no pane yet in tab `ctx`, after the tab's last pane. What is
+    /// shown, focused and zoomed stays as it was. False when the tab is gone or has no pane.
+    pub fn adopt_pane(&mut self, ctx: &str, new_pane: &str, address: &str) -> bool {
+        let Some(target) = self.tab(ctx).and_then(|c| c.root.panes().last().map(|p| p.id.clone())) else { return false };
+        let machine = self.space_of(&target).and_then(|s| s.machine.clone());
+        let container = self.fresh_id_on("s", machine.as_deref());
+        let Some(c) = self.tab_of_mut(&target) else { return false };
+        let placed = c.root.append_beside(&target, Axis::Row, pane(new_pane, address), container);
+        // Panes an older app squeezed to nothing come back with the new one.
+        c.root.heal_squeezed();
+        placed
+    }
+
     /// Rearranges existing panes in one tab without changing their terminal addresses.
     /// No edge swaps their places; an edge places the source beside the target.
     pub fn move_pane(&mut self, source: &str, target: &str, edge: Option<crate::layout::Edge>) -> bool {
@@ -1185,5 +1198,66 @@ mod tests {
         assert_eq!(m.active.as_deref(), Some("p1"));
         assert_eq!(m.focused_pane().as_deref(), Some("x1"));
         assert_eq!(m.active_tab().map(|c| addresses(c.shown())).unwrap_or_default(), ["t1"]);
+    }
+
+    /// Each child's share of the tab's top row, in order (an unset size counts as 1, as the layout does).
+    fn row_shares(m: &Model, ctx: &str) -> Vec<f64> {
+        use crate::layout::Size;
+        let root = &m.tab(ctx).unwrap().root;
+        let weight = |n: &Node| match n.size {
+            Some(Size::Weight { weight }) => f64::from(weight),
+            _ => 1.0,
+        };
+        let total: f64 = root.children().iter().map(weight).sum();
+        root.children().iter().map(|n| weight(n) / total).collect()
+    }
+
+    #[test]
+    fn adopting_after_many_closes_never_squeezes_a_pane() {
+        // A closed agent pane is relaunched and adopted again. Doing that over and over once left two panes
+        // 0.007% wide: under a pixel, and too small for the divider to be dragged.
+        let mut m = model_with_one();
+        assert!(m.adopt_pane("c1", "x2", "t2"));
+        assert!(m.adopt_pane("c1", "x3", "t3"));
+        for n in 4..60 {
+            let first = m.tab("c1").unwrap().root.panes()[0].id.clone();
+            m.remove_pane(&first);
+            assert!(m.adopt_pane("c1", &format!("x{n}"), &format!("t{n}")));
+            let shares = row_shares(&m, "c1");
+            assert_eq!(shares.len(), 3, "one closed, one adopted: still three panes");
+            let least = shares.iter().copied().fold(1.0, f64::min);
+            assert!(least > 0.1, "cycle {n}: every pane keeps a visible share, got {shares:?}");
+        }
+    }
+
+    #[test]
+    fn adopting_into_a_balanced_row_halves_the_last_pane() {
+        let mut m = model_with_one();
+        assert!(m.adopt_pane("c1", "x2", "t2"));
+        assert_eq!(row_shares(&m, "c1"), [0.5, 0.5]);
+        assert!(m.adopt_pane("c1", "x3", "t3"));
+        assert_eq!(row_shares(&m, "c1"), [0.5, 0.25, 0.25]);
+        let order: Vec<String> = m.tab("c1").unwrap().root.panes().iter().map(|p| p.id.clone()).collect();
+        assert_eq!(order, ["x1", "x2", "x3"], "the new pane goes last");
+    }
+
+    #[test]
+    fn adopting_leaves_what_is_focused_and_zoomed_alone() {
+        let mut m = model_with_one();
+        m.split("x1", Axis::Row, "x2", "t2");
+        assert!(m.focus_pane("x1"));
+        assert!(m.toggle_zoom("x1"));
+        assert!(m.adopt_pane("c1", "x3", "t3"));
+        let tab = m.tab("c1").unwrap();
+        assert_eq!(tab.focused.as_deref(), Some("x1"));
+        assert_eq!(tab.zoomed.as_deref(), Some("x1"));
+        assert_eq!(tab.root.panes().len(), 3);
+    }
+
+    #[test]
+    fn adopting_needs_a_tab_that_has_a_pane() {
+        let mut m = model_with_one();
+        assert!(!m.adopt_pane("nope", "x2", "t2"));
+        assert_eq!(m.tab("c1").unwrap().root.panes().len(), 1);
     }
 }
