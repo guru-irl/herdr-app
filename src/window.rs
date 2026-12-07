@@ -2504,18 +2504,7 @@ impl AppWindow {
             self.model.active = active.or(Some(space.to_owned()));
             return;
         }
-        let target = self.model.tab(&ctx_id).and_then(|c| c.root.panes().last().map(|p| p.id.clone()));
-        if let Some(target) = target {
-            let tab = self.model.tab_of(&target).unwrap();
-            let focused = tab.focused.clone();
-            let before = tab.before.clone();
-            let zoomed = tab.zoomed.clone();
-            let id = tab.id.clone();
-            self.model.split(&target, Axis::Row, &pane, addr);
-            let tab = self.model.tab_mut(&id).unwrap();
-            tab.focused = focused;
-            tab.before = before;
-            tab.zoomed = zoomed;
+        if self.model.adopt_pane(&ctx_id, &pane, addr) {
             return;
         }
         let keep = self.model.space(space).and_then(|p| p.active.clone());

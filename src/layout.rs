@@ -83,6 +83,9 @@ pub enum Size {
     Weight { weight: f32 },
 }
 
+/// A weighted pane under this share of its row or column is lost to repeated halving, not dragged there.
+const SQUEEZED_SHARE: f64 = 0.001;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Line {
     #[serde(default = "one")]
@@ -723,6 +726,73 @@ impl Node {
         true
     }
 
+    /// Puts `new` after `target` along `axis`, like `split`, for a pane that joins from outside (an
+    /// agent that was relaunched, adopted into its tab). It takes half of the widest pane's share, not
+    /// half of the target's: halving the same last pane on every adoption left panes under a pixel wide.
+    /// In a balanced row the widest of equals is the last, so the result matches a split.
+    pub fn append_beside(&mut self, target: &str, axis: Axis, new: Node, container_id: String) -> bool {
+        if let Some(parent) = self.parent_of(target).map(|p| p.id.clone())
+            && let Some(p) = self.find_mut(&parent)
+            && p.axis() == Some(axis)
+        {
+            let c = p.children_mut().unwrap();
+            let share = |n: &Node| match n.size {
+                Some(Size::Weight { weight }) if weight.is_finite() => Some(weight.max(0.0)),
+                Some(Size::Weight { .. }) => Some(0.0),
+                None => Some(1.0),
+                Some(Size::Px { .. }) => None,
+            };
+            let donor = c.iter().enumerate().filter_map(|(i, n)| share(n).map(|s| (i, s))).fold(None, |best: Option<(usize, f32)>, (i, s)| match best {
+                Some((_, widest)) if s < widest => best,
+                _ => Some((i, s)),
+            });
+            if let Some((donor, share)) = donor {
+                let at = c.iter().position(|n| n.id == target).unwrap();
+                c[donor].size = Some(Size::Weight { weight: share / 2.0 });
+                let mut new = new;
+                new.size = Some(Size::Weight { weight: share / 2.0 });
+                c.insert(at + 1, new);
+                return true;
+            }
+        }
+        self.split(target, axis, new, container_id)
+    }
+
+    /// Gives a row or column equal weights again when one of its weighted panes has been squeezed to
+    /// nothing: under a thousandth of the row, so under a pixel wide, which can't be seen or dragged
+    /// (a drag keeps 24 px per pane), and closing its neighbours would hand it the whole tab. Returns
+    /// whether anything changed.
+    pub fn heal_squeezed(&mut self) -> bool {
+        let mut healed = false;
+        if matches!(self.kind, Kind::Row { .. } | Kind::Column { .. })
+            && let Some(children) = self.children_mut()
+        {
+            let weights: Vec<f64> = children
+                .iter()
+                .filter_map(|c| match c.size {
+                    Some(Size::Weight { weight }) => Some(if weight.is_finite() { f64::from(weight.max(0.0)) } else { 0.0 }),
+                    _ => None,
+                })
+                .collect();
+            let total: f64 = weights.iter().sum();
+            if weights.len() >= 2 && total > 0.0 && weights.iter().any(|w| w / total < SQUEEZED_SHARE) {
+                let equal = (total / weights.len() as f64) as f32;
+                for child in children.iter_mut() {
+                    if let Some(Size::Weight { weight }) = &mut child.size {
+                        *weight = equal;
+                    }
+                }
+                healed = true;
+            }
+        }
+        if let Some(children) = self.children_mut() {
+            for child in children {
+                healed |= child.heal_squeezed();
+            }
+        }
+        healed
+    }
+
     /// Makes `child` the visible child of `stack`.
     pub fn select(&mut self, stack: &str, child: &str) -> bool {
         if let Some(s) = self.find_mut(stack)
@@ -1002,6 +1072,86 @@ mod tests {
         n.split("a", Axis::Row, term("d"), "unused".into());
         n.remove("a");
         assert_eq!((w(&n, "d"), w(&n, "b")), (0.7, 0.3));
+    }
+
+    fn weighted(id: &str, weight: f32) -> Node {
+        let mut n = term(id);
+        n.size = Some(Size::Weight { weight });
+        n
+    }
+
+    fn weights(n: &Node, container: &str) -> Vec<f32> {
+        let weight = |c: &Node| match c.size {
+            Some(Size::Weight { weight }) => weight,
+            _ => 1.0,
+        };
+        n.find(container).unwrap().children().iter().map(weight).collect()
+    }
+
+    #[test]
+    fn appending_takes_half_of_the_widest_share_not_the_targets() {
+        let mut n = Node::container("row", Axis::Row, vec![weighted("a", 0.9), weighted("b", 0.1)]);
+        assert!(n.append_beside("b", Axis::Row, term("c"), "unused".into()));
+        let ids: Vec<&str> = n.children().iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "c"], "the new pane still goes after the target");
+        assert_eq!(weights(&n, "row"), [0.45, 0.1, 0.45]);
+    }
+
+    #[test]
+    fn appending_matches_a_split_where_the_target_is_already_the_widest() {
+        let mut a = Node::container("row", Axis::Row, vec![weighted("a", 0.5), weighted("b", 0.5)]);
+        let mut b = a.clone();
+        assert!(a.append_beside("b", Axis::Row, term("c"), "unused".into()));
+        assert!(b.split("b", Axis::Row, term("c"), "unused".into()));
+        assert_eq!(a, b);
+        // A lone pane is wrapped, and a row of fixed pixel panes has no share to take: both are splits.
+        let mut lone = Node::new("tab", Kind::Stack { children: vec![term("a")], active: None, header: None });
+        let mut lone_split = lone.clone();
+        assert!(lone.append_beside("a", Axis::Row, term("b"), "r1".into()));
+        assert!(lone_split.split("a", Axis::Row, term("b"), "r1".into()));
+        assert_eq!(lone, lone_split);
+        let fixed = |id: &str, px: f32| {
+            let mut n = term(id);
+            n.size = Some(Size::Px { px });
+            n
+        };
+        let mut px = Node::container("row", Axis::Row, vec![fixed("a", 200.0), fixed("b", 300.0)]);
+        let mut px_split = px.clone();
+        assert!(px.append_beside("b", Axis::Row, term("c"), "unused".into()));
+        assert!(px_split.split("b", Axis::Row, term("c"), "unused".into()));
+        assert_eq!(px, px_split);
+    }
+
+    #[test]
+    fn healing_gives_a_squeezed_row_equal_weights_again() {
+        let mut n = Node::container("row", Axis::Row, vec![weighted("a", 0.99986), weighted("b", 0.00007), weighted("c", 0.00007)]);
+        assert!(n.heal_squeezed());
+        let w = weights(&n, "row");
+        assert!(w.iter().all(|x| (x - w[0]).abs() < 1e-6), "equal again: {w:?}");
+        assert!((w.iter().sum::<f32>() - 1.0).abs() < 1e-3, "the row keeps its total: {w:?}");
+    }
+
+    #[test]
+    fn healing_leaves_alone_what_a_drag_can_make() {
+        // A drag keeps 24 px per pane: about 1.2% of a 2000 px row, far from a squeezed share.
+        for sizes in [[0.97, 0.03], [0.9985, 0.0015], [0.5, 0.5]] {
+            let mut n = Node::container("row", Axis::Row, vec![weighted("a", sizes[0]), weighted("b", sizes[1])]);
+            let before = n.clone();
+            assert!(!n.heal_squeezed(), "{sizes:?}");
+            assert_eq!(n, before);
+        }
+    }
+
+    #[test]
+    fn healing_reaches_nested_rows_and_leaves_pixel_panes_alone() {
+        let mut fixed = term("px");
+        fixed.size = Some(Size::Px { px: 200.0 });
+        let inner = Node::container("inner", Axis::Column, vec![weighted("b", 1.0), weighted("c", 0.0)]);
+        let mut n = Node::container("row", Axis::Row, vec![fixed.clone(), inner]);
+        assert!(n.heal_squeezed());
+        assert_eq!(weights(&n, "inner"), [0.5, 0.5]);
+        assert_eq!(n.find("px").unwrap().size, fixed.size);
+        assert!(!n.heal_squeezed(), "healed once is healed");
     }
 
     #[test]
