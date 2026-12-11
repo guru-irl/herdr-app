@@ -48,10 +48,22 @@ pub struct View {
     tabs: BTreeMap<String, TabView>,
     recent: Vec<Recent>,
     attention: BTreeMap<String, Seen>,
-    #[serde(default, skip_serializing_if = "crate::pane_slots::PaneSlots::is_empty")]
+    #[serde(default, deserialize_with = "recovery_or_default", skip_serializing_if = "crate::pane_slots::PaneSlots::is_empty")]
     pub(crate) pane_slots: crate::pane_slots::PaneSlots,
-    #[serde(default, skip_serializing_if = "crate::pane_slots::TabSnapshots::is_empty")]
+    #[serde(default, deserialize_with = "recovery_or_default", skip_serializing_if = "crate::pane_slots::TabSnapshots::is_empty")]
     pub(crate) tab_snapshots: crate::pane_slots::TabSnapshots,
+    #[serde(default, deserialize_with = "recovery_or_default", skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) pane_sessions: BTreeMap<String, String>,
+}
+
+// A bad recovery cache must not discard the rest of the private view.
+fn recovery_or_default<'de, D, T>(input: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(input)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -97,6 +109,13 @@ fn map_node(node: &mut Node, map: &impl Fn(&str) -> String) {
 }
 
 impl Document {
+    pub fn addresses(&self, machine: Option<&str>) -> impl Iterator<Item = String> + '_ {
+        let machine = machine.map(str::to_owned);
+        self.spaces.iter().flat_map(|s| &s.tabs)
+            .flat_map(|t| crate::model::addresses(&t.root))
+            .map(move |a| qualify(&a, machine.as_deref()))
+    }
+
     pub fn capture(model: &Model, machine: Option<&str>) -> Self {
         let map = |s: &str| local(s, machine).to_owned();
         Self {
@@ -163,6 +182,7 @@ impl View {
             tabs: model.tabs().map(|t| (t.id.clone(), TabView { focused: t.focused.clone(), before: t.before.clone(), zoomed: t.zoomed.clone(), settled: t.settled })).collect(),
             pane_slots: Default::default(),
             tab_snapshots: Default::default(),
+            pane_sessions: Default::default(),
             attention: model.agents.iter().map(|(a, s)| (a.clone(), Seen { word: s.word.clone(), seen: s.seen })).collect(),
         }
     }
@@ -208,6 +228,7 @@ impl View {
         self.spaces.extend(saved.spaces.iter().filter(|(id, _)| unloaded(id)).map(|(id, v)| (id.clone(), v.clone())));
         self.tabs.extend(saved.tabs.iter().filter(|(id, _)| unloaded(id)).map(|(id, v)| (id.clone(), v.clone())));
         self.attention.extend(saved.attention.iter().filter(|(id, _)| unloaded(id)).map(|(id, v)| (id.clone(), v.clone())));
+        self.pane_sessions.extend(saved.pane_sessions.iter().filter(|(id, _)| unloaded(id)).map(|(id, v)| (id.clone(), v.clone())));
     }
 
     pub fn apply(&self, model: &mut Model) {
@@ -242,6 +263,23 @@ mod tests {
         m.add_space("s", "work", "/work", Tab::new("t", "task", "p", "t1"));
         m
     }
+    #[test]
+    fn pane_slot_bad_recovery_fields_do_not_discard_the_view() {
+        let mut original = model();
+        original.split("p", Axis::Row, "p2", "t2");
+        original.focus_pane("p2");
+        let document = Document::capture(&original, None);
+        let mut saved = serde_json::to_value(View::capture(&original)).unwrap();
+        saved["pane_slots"] = serde_json::json!([]);
+        saved["tab_snapshots"] = serde_json::json!({"t":["invalid snapshot"]});
+        saved["pane_sessions"] = serde_json::json!({"t2":false});
+        let view: View = serde_json::from_value(saved).expect("keep the rest of the saved view");
+        let mut restored = Model::default();
+        document.replace(&mut restored, None);
+        view.apply(&mut restored);
+        assert_eq!(restored.focused_pane().as_deref(), Some("p2"));
+    }
+
     #[test]
     fn focus_zoom_and_settle_are_private() {
         let mut m = model();
