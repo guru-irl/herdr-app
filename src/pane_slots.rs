@@ -2,7 +2,7 @@
 
 use crate::{
     layout::{Axis, Content, Kind, Node, Size},
-    model::{Model, Tab},
+    model::{Model, Space, Tab},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -16,6 +16,15 @@ pub(crate) struct PaneSlots(BTreeMap<String, BTreeMap<String, Slot>>);
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Slot {
     closed_at: u64,
+    #[serde(flatten)]
+    location: Location,
+    pane: String,
+    size: Option<Size>,
+    split: Option<Split>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Location {
     space: String,
     space_name: String,
     space_index: usize,
@@ -23,9 +32,6 @@ struct Slot {
     tab: String,
     tab_name: String,
     tab_index: usize,
-    pane: String,
-    size: Option<Size>,
-    split: Option<Split>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -57,15 +63,7 @@ impl PaneSlots {
     }
 
     pub(crate) fn remember(&mut self, model: &Model, pane: &str, session: &str, now: u64) {
-        let Some((space_index, space, tab_index, tab)) =
-            model.spaces.iter().enumerate().find_map(|(i, s)| {
-                s.tabs
-                    .iter()
-                    .enumerate()
-                    .find(|(_, t)| t.root.find(pane).is_some())
-                    .map(|(j, t)| (i, s, j, t))
-            })
-        else {
+        let Some((location, space, tab)) = Location::of_pane(model, pane) else {
             return;
         };
         let Some(node) = tab.root.find(pane) else {
@@ -107,18 +105,27 @@ impl PaneSlots {
                 session.to_owned(),
                 Slot {
                     closed_at: now,
-                    space: space.id.clone(),
-                    space_name: space.name.clone(),
-                    space_index,
-                    folder: space.folder.clone(),
-                    tab: tab.id.clone(),
-                    tab_name: tab.name.clone(),
-                    tab_index,
+                    location,
                     pane: pane.to_owned(),
                     size: node.size,
                     split,
                 },
             );
+    }
+
+    pub(crate) fn forget_tab(&mut self, tab: &str) {
+        self.forget(|location| location.tab == tab);
+    }
+
+    pub(crate) fn forget_space(&mut self, space: &str) {
+        self.forget(|location| location.space == space);
+    }
+
+    fn forget(&mut self, matches: impl Fn(&Location) -> bool) {
+        self.0.retain(|_, slots| {
+            slots.retain(|_, slot| !matches(&slot.location));
+            !slots.is_empty()
+        });
     }
 
     /// The caller checks the new address and knows which old addresses are gone
@@ -167,35 +174,35 @@ impl PaneSlots {
     }
 }
 
-impl Slot {
-    fn restore(self, model: &mut Model, address: &str, on: Option<&str>) -> bool {
-        if model.tab_of(&self.pane).is_some()
-            || model
-                .space(&self.space)
-                .is_some_and(|space| space.machine.as_deref() != on)
-        {
-            return false;
-        }
-        let mut pane = Node::block(
-            self.pane,
-            Content::Terminal {
-                terminal: address.to_owned(),
-            },
-        );
-        pane.size = self.size;
-        if model.tab(&self.tab).is_some() {
-            let Some(space) = model.space(&self.space) else {
-                return false;
-            };
-            if space.tab(&self.tab).is_none() {
-                return false;
-            }
-            let Some(split) = self.split else {
-                return false;
-            };
-            return split.insert(&mut model.tab_mut(&self.tab).unwrap().root, pane);
-        }
-        let ctx = Tab::with_pane(&self.tab, &self.tab_name, pane);
+impl Location {
+    fn of_pane<'a>(model: &'a Model, pane: &str) -> Option<(Self, &'a Space, &'a Tab)> {
+        model.spaces.iter().enumerate().find_map(|(i, space)| {
+            space.tabs.iter().enumerate().find_map(|(j, tab)| {
+                tab.root.find(pane)?;
+                Some((
+                    Self {
+                        space: space.id.clone(),
+                        space_name: space.name.clone(),
+                        space_index: i,
+                        folder: space.folder.clone(),
+                        tab: tab.id.clone(),
+                        tab_name: tab.name.clone(),
+                        tab_index: j,
+                    },
+                    space,
+                    tab,
+                ))
+            })
+        })
+    }
+
+    fn fits(&self, model: &Model, on: Option<&str>) -> bool {
+        let space = model.space(&self.space);
+        space.is_none_or(|s| s.machine.as_deref() == on)
+            && (model.tab(&self.tab).is_none() || space.and_then(|s| s.tab(&self.tab)).is_some())
+    }
+
+    fn reopen(&self, model: &mut Model, ctx: Tab, on: Option<&str>) {
         if let Some(space) = model.space_mut(&self.space) {
             if space.active.is_none() {
                 space.active = Some(ctx.id.clone());
@@ -214,8 +221,30 @@ impl Slot {
             model
                 .spaces
                 .insert(self.space_index.min(model.spaces.len()), space);
-            model.active = active.or(Some(self.space));
+            model.active = active.or_else(|| Some(self.space.clone()));
         }
+    }
+}
+
+impl Slot {
+    fn restore(self, model: &mut Model, address: &str, on: Option<&str>) -> bool {
+        if model.tab_of(&self.pane).is_some() || !self.location.fits(model, on) {
+            return false;
+        }
+        let mut pane = Node::block(
+            self.pane,
+            Content::Terminal {
+                terminal: address.to_owned(),
+            },
+        );
+        pane.size = self.size;
+        if let Some(tab) = model.tab_mut(&self.location.tab) {
+            return self
+                .split
+                .is_some_and(|split| split.insert(&mut tab.root, pane));
+        }
+        let tab = Tab::with_pane(&self.location.tab, &self.location.tab_name, pane);
+        self.location.reopen(model, tab, on);
         true
     }
 }
@@ -262,6 +291,330 @@ impl Split {
         );
         neighbour.size = self.parent_size;
         true
+    }
+}
+
+/// Full split trees for tabs with interrupted sessions, private to this screen.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct TabSnapshots(BTreeMap<String, TabSnapshot>);
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct TabSnapshot {
+    since: u64,
+    location: Location,
+    machine: Option<String>,
+    template: Node,
+    // Each leaf has a saved session on `machine`, or is an ordinary pane
+    // (not in this map). The template does not supply terminal addresses.
+    sessions: BTreeMap<String, String>,
+    expected: ExpectedTab,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+enum ExpectedTab {
+    Present(Box<Node>),
+    Missing,
+    // Removing a machine from the inventory hides the whole document. When
+    // it returns, either the unchanged tab or no tab is safe to restore.
+    Unloaded(Box<Node>),
+}
+
+impl TabSnapshots {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn forget_tab(&mut self, tab: &str) {
+        self.0.remove(tab);
+    }
+
+    pub(crate) fn forget_space(&mut self, space: &str) {
+        self.0
+            .retain(|_, snapshot| snapshot.location.space != space);
+    }
+
+    pub(crate) fn reconcile(
+        &mut self,
+        model: &Model,
+        now: u64,
+        loaded: impl Fn(Option<&str>) -> bool,
+    ) {
+        self.0.retain(|id, snapshot| {
+            let on = snapshot.machine.as_deref();
+            if now.saturating_sub(snapshot.since) >= MAX_AGE_MS
+                || !snapshot.location.fits(model, on)
+            {
+                return false;
+            }
+            let tab = model.tab(id);
+            if tab.is_none() && !loaded(on) {
+                return true; // The document has not loaded yet, e.g. after app startup.
+            }
+            match (&snapshot.expected, tab) {
+                (ExpectedTab::Present(expected), Some(tab)) => {
+                    **expected == layout_copy(&tab.root, false)
+                }
+                (ExpectedTab::Missing, None) => true,
+                (ExpectedTab::Unloaded(_), None) => {
+                    snapshot.expected = ExpectedTab::Missing;
+                    true
+                }
+                (ExpectedTab::Unloaded(expected), Some(tab))
+                    if **expected == layout_copy(&tab.root, false) =>
+                {
+                    snapshot.expected = ExpectedTab::Present(expected.clone());
+                    true
+                }
+                _ => false, // A manual or remote edit supersedes the saved tree.
+            }
+        });
+    }
+
+    pub(crate) fn remember<'a>(
+        &mut self,
+        model: &Model,
+        pane: &str,
+        session: &str,
+        session_at: impl Fn(&str) -> Option<&'a str>,
+        now: u64,
+    ) -> Option<String> {
+        let (location, space, tab) = Location::of_pane(model, pane)?;
+        let on = space.machine.as_deref();
+        if machine(tab.root.find(pane)?.terminal()?) != on {
+            return None;
+        }
+        if !self.0.contains_key(&tab.id) {
+            let mut sessions = BTreeMap::new();
+            let mut labels = std::collections::BTreeSet::new();
+            for leaf in tab.root.terminals() {
+                let label = if leaf.id == pane {
+                    Some(session)
+                } else {
+                    leaf.terminal()
+                        .filter(|a| machine(a) == on)
+                        .and_then(&session_at)
+                };
+                if let Some(label) = label {
+                    if !labels.insert(label) {
+                        return None; // A session label must identify one saved leaf.
+                    }
+                    sessions.insert(leaf.id.clone(), label.to_owned());
+                }
+            }
+            let template = layout_copy(&tab.root, true);
+            self.0.insert(
+                tab.id.clone(),
+                TabSnapshot {
+                    since: now,
+                    location,
+                    machine: space.machine.clone(),
+                    template,
+                    sessions,
+                    expected: expected_tab(Some(tab)),
+                },
+            );
+        }
+        Some(tab.id.clone())
+    }
+
+    /// Advance the comparison baseline only for changes made by recovery.
+    pub(crate) fn note_projection(&mut self, model: &Model, tab: &str) {
+        if let Some(snapshot) = self.0.get_mut(tab) {
+            snapshot.expected = expected_tab(model.tab(tab));
+        }
+    }
+
+    pub(crate) fn unload(&mut self, removes_machine: impl Fn(&str) -> bool) {
+        for snapshot in self.0.values_mut() {
+            if snapshot.machine.as_deref().is_some_and(&removes_machine)
+                && let ExpectedTab::Present(node) = &snapshot.expected
+            {
+                snapshot.expected = ExpectedTab::Unloaded(node.clone());
+            }
+        }
+    }
+
+    pub(crate) fn adopt(
+        &mut self,
+        model: &mut Model,
+        address: &str,
+        session: &str,
+        live: impl Fn(&str) -> bool,
+    ) -> bool {
+        let on = machine(address);
+        let mut candidates = self
+            .0
+            .iter()
+            .filter(|(_, s)| s.machine.as_deref() == on)
+            .flat_map(|(tab, s)| {
+                s.sessions
+                    .iter()
+                    .filter(move |(_, label)| *label == session)
+                    .map(move |(pane, _)| (tab, s, pane))
+            });
+        let Some((id, snapshot, pane)) = candidates.next() else {
+            return false;
+        };
+        if candidates.next().is_some() {
+            return false;
+        }
+        let current = model.tab(id).map(|tab| &tab.root);
+        if current
+            .and_then(|root| root.find(pane))
+            .and_then(Node::terminal)
+            .is_some_and(&live)
+        {
+            return false; // Do not replace a live duplicate.
+        }
+        let mut root = snapshot.template.clone();
+        if !keep_present(&mut root, current, pane, address, &live) {
+            return false;
+        }
+        if root
+            .walk()
+            .iter()
+            .any(|node| model.tab_of(&node.id).is_some_and(|tab| tab.id != *id))
+        {
+            return false;
+        }
+        let complete = snapshot
+            .sessions
+            .keys()
+            .all(|pane| root.find(pane).is_some());
+        let location = &snapshot.location;
+        let id = id.clone();
+        if let Some(tab) = model.tab_mut(&id) {
+            tab.root = root;
+            tab.before.retain(|p| tab.root.find(p).is_some());
+            if tab
+                .focused
+                .as_ref()
+                .is_none_or(|p| tab.root.find(p).is_none())
+            {
+                tab.focused = tab
+                    .before
+                    .pop()
+                    .or_else(|| tab.root.panes().first().map(|p| p.id.clone()));
+            }
+            tab.zoomed = tab.zoomed.take().filter(|p| tab.root.find(p).is_some());
+        } else {
+            let mut tab = Tab::new(&id, &location.tab_name, pane, address);
+            tab.root = root;
+            location.reopen(model, tab, on);
+        }
+        if complete {
+            self.forget_tab(&id);
+        } else {
+            self.note_projection(model, &id);
+        }
+        true
+    }
+}
+
+fn expected_tab(tab: Option<&Tab>) -> ExpectedTab {
+    tab.map_or(ExpectedTab::Missing, |tab| {
+        ExpectedTab::Present(Box::new(layout_copy(&tab.root, false)))
+    })
+}
+
+fn layout_copy(root: &Node, template: bool) -> Node {
+    // Only the shape and terminal placement matter. Don't copy arbitrary mod
+    // data to view.json. Live blocks supply their own content on restoration.
+    fn scrub(content: &mut Content, template: bool) {
+        match content {
+            Content::Terminal { terminal } if template => terminal.clear(),
+            Content::Mod { props, .. } => *props = serde_json::Value::Null,
+            _ => {}
+        }
+    }
+    fn walk(node: &mut Node, template: bool) {
+        if let Kind::Block { content } = &mut node.kind {
+            scrub(content, template);
+        }
+        for float in &mut node.floating {
+            scrub(&mut float.content, template);
+        }
+        if let Some(children) = node.children_mut() {
+            for child in children {
+                walk(child, template);
+            }
+        }
+    }
+    let mut node = root.clone();
+    walk(&mut node, template);
+    node
+}
+
+fn keep_present(
+    node: &mut Node,
+    current: Option<&Node>,
+    pane: &str,
+    address: &str,
+    live: &impl Fn(&str) -> bool,
+) -> bool {
+    let placed = current.and_then(|root| root.find(&node.id));
+    if let Kind::Block { content } = &mut node.kind {
+        *content = if node.id == pane {
+            Content::Terminal {
+                terminal: address.to_owned(),
+            }
+        } else {
+            let Some(placed) = placed.filter(|n| n.terminal().is_none_or(live)) else {
+                return false;
+            };
+            let Some(content) = placed.content() else {
+                return false;
+            };
+            content.clone()
+        };
+    } else {
+        let split = node.axis().is_some();
+        let children = node.children_mut().unwrap();
+        let count = children.len();
+        children.retain_mut(|child| keep_present(child, current, pane, address, live));
+        if children.is_empty() {
+            return false;
+        }
+        if split && children.len() != count {
+            normalize(children);
+        }
+        if let Kind::Stack {
+            children, active, ..
+        } = &mut node.kind
+        {
+            *active = active
+                .take()
+                .filter(|id| children.iter().any(|c| c.id == *id));
+        }
+    }
+    node.floating = placed
+        .into_iter()
+        .flat_map(|n| &n.floating)
+        .filter(|f| match &f.content {
+            Content::Terminal { terminal } => live(terminal),
+            _ => true,
+        })
+        .cloned()
+        .collect();
+    true
+}
+
+fn normalize(children: &mut [Node]) {
+    let weight = |child: &Node| match child.size {
+        Some(Size::Weight { weight }) => Some(weight),
+        Some(Size::Px { .. }) => None,
+        None => Some(1.0),
+    };
+    let total: f32 = children.iter().filter_map(weight).sum();
+    if total.is_finite() && total > 0.0 {
+        for child in children {
+            if let Some(weight) = weight(child) {
+                child.size = Some(Size::Weight {
+                    weight: weight / total,
+                });
+            }
+        }
     }
 }
 
@@ -315,6 +668,30 @@ mod tests {
                 ("box/p2", "box/t2", Some(Size::Weight { weight: 0.7 }))
             ]
         );
+    }
+
+    #[test]
+    fn pane_slot_saved_tab_expires_seven_days_after_first_close() {
+        let mut model = split();
+        let mut tabs = TabSnapshots::default();
+        tabs.remember(&model, "box/p1", "writer", |_| Some("reviewer"), 10);
+        model.remove_pane("box/p1");
+        tabs.note_projection(&model, "box/tab");
+        tabs.remember(&model, "box/p2", "reviewer", |_| None, 100);
+        model.remove_pane("box/p2");
+        tabs.note_projection(&model, "box/tab");
+        let saved = serde_json::to_string(&tabs).unwrap();
+
+        let mut before: TabSnapshots = serde_json::from_str(&saved).unwrap();
+        before.reconcile(&model, 10 + MAX_AGE_MS - 1, |_| true);
+        assert!(before.adopt(&mut model, "box/new1", "writer", |_| true));
+        assert_eq!(model.address_of("box/p1").as_deref(), Some("box/new1"));
+        model.remove_pane("box/p1");
+
+        let mut expired: TabSnapshots = serde_json::from_str(&saved).unwrap();
+        expired.reconcile(&model, 10 + MAX_AGE_MS, |_| true);
+        assert!(!expired.adopt(&mut model, "box/new2", "reviewer", |_| true));
+        assert!(model.tab("box/tab").is_none());
     }
 
     #[test]

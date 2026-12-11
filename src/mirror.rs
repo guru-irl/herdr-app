@@ -50,6 +50,8 @@ pub struct View {
     attention: BTreeMap<String, Seen>,
     #[serde(default, skip_serializing_if = "crate::pane_slots::PaneSlots::is_empty")]
     pub(crate) pane_slots: crate::pane_slots::PaneSlots,
+    #[serde(default, skip_serializing_if = "crate::pane_slots::TabSnapshots::is_empty")]
+    pub(crate) tab_snapshots: crate::pane_slots::TabSnapshots,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -157,6 +159,7 @@ impl View {
             spaces: model.spaces.iter().map(|s| (s.id.clone(), s.active.clone())).collect(),
             tabs: model.tabs().map(|t| (t.id.clone(), TabView { focused: t.focused.clone(), before: t.before.clone(), zoomed: t.zoomed.clone(), settled: t.settled })).collect(),
             pane_slots: Default::default(),
+            tab_snapshots: Default::default(),
             attention: model.agents.iter().map(|(a, s)| (a.clone(), Seen { word: s.word.clone(), seen: s.seen })).collect(),
         }
     }
