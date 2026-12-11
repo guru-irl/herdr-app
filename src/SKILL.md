@@ -120,7 +120,7 @@ with a nonzero code within two seconds, the window shows an error toast with
 the exit code and last output lines.
 
 A terminal started with hc opts into the window with `herdr.space=<id>`.
-`herdr.tab=<id>` chooses its tab; without it, Herdr creates a tab in that space.
+`herdr.tab=<id>` chooses its tab; without it, Herdr creates a tab in that space. A replacement with the same `spider.session` label can reclaim its closed pane's slot on the same machine for seven days. It does not replace a live terminal.
 Workers without a label or a pane stay hidden. Do not add labels just to run a
 background worker. Use app commands when the user wants to see a new tab or
 split, hc for orchestration that need not change the screen.
