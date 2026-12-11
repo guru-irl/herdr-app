@@ -528,6 +528,7 @@ impl AppWindow {
             .ok().and_then(|s| serde_json::from_str(&s).ok());
         let pane_slots = initial_view.as_mut().map(|view| std::mem::take(&mut view.pane_slots)).unwrap_or_default();
         let tab_snapshots = initial_view.as_mut().map(|view| std::mem::take(&mut view.tab_snapshots)).unwrap_or_default();
+        let pane_sessions = initial_view.as_ref().map(|view| view.pane_sessions.iter().map(|(a, s)| (a.clone(), s.clone())).collect()).unwrap_or_default();
         let mut w = AppWindow {
             core,
             runtime,
@@ -598,7 +599,7 @@ impl AppWindow {
             initial_view,
             pane_slots,
             tab_snapshots,
-            pane_sessions: HashMap::new(),
+            pane_sessions,
             pointer: Point::default(),
             drag_from: None,
             titlebar_applied: None,
@@ -926,7 +927,7 @@ impl AppWindow {
             slot.available = false;
             slot.connected = machine.is_empty();
             slot.read_attempted = false;
-            slot.pending = None;
+            slot.take_round();
             slot.blocked = false;
         }
         Self::note_core(&core);
@@ -1227,6 +1228,10 @@ impl AppWindow {
         if let Some(saved) = &self.initial_view {
             view.preserve_unloaded(saved, |machine| self.documents.get(machine.unwrap_or("")).is_some_and(|s| s.document.is_some()));
         }
+        let placed = self.placed_session_addresses();
+        view.pane_sessions = self.pane_sessions.iter().filter(|(addr, _)| {
+            placed.contains(*addr) || view.pane_sessions.contains_key(*addr)
+        }).map(|(addr, session)| (addr.clone(), session.clone())).collect();
         self.pane_slots.prune(model::now_ms());
         self.reconcile_tab_snapshots();
         view.pane_slots = self.pane_slots.clone();
@@ -2096,8 +2101,7 @@ impl AppWindow {
             let doc = crate::mirror::Document::capture(&self.model, (!machine.is_empty()).then_some(machine.as_str()));
             let write = (self.drag.is_none() && slot.available && slot.document.as_ref() != Some(&doc)).then_some(doc);
             if write.is_none() && slot.available && !slot.dirty { continue; }
-            let (tx, rx) = std::sync::mpsc::channel();
-            slot.pending = Some(rx);
+            let (request, tx) = slot.start_round();
             slot.dirty = false;
             let work = crate::mirror_sync::Work { machine: machine.clone(), version: slot.version, write };
             let core = self.core.clone();
@@ -2111,7 +2115,7 @@ impl AppWindow {
                 let machine = job.await;
                 let _ = this.update_in(cx, |this, window, cx| {
                     if generation != this.core_generation || this.draining { return; }
-                    let result = this.documents.get_mut(&machine).and_then(|s| s.pending.take()).and_then(|rx| rx.try_recv().ok());
+                    let result = this.documents.get_mut(&machine).and_then(|s| s.finish_round(&request));
                     if let Some(result) = result
                         && this.documents_updated(None, vec![(machine, result)], window, cx) { this.sync(window, cx); }
                 });
@@ -2140,7 +2144,7 @@ impl AppWindow {
         for machine in machines {
             let timeout = Duration::from_secs(if machine.is_empty() { 10 } else { 2 });
             let deadline = Instant::now() + timeout;
-            let pending = self.documents.get_mut(&machine).and_then(|s| s.pending.take());
+            let pending = self.documents.get_mut(&machine).and_then(|s| s.take_round());
             if let Some(pending) = pending {
                 match pending.recv_timeout(timeout) {
                     Ok(result) => { self.documents_updated(None, vec![(machine.clone(), result)], window, cx); }
@@ -2326,19 +2330,38 @@ impl AppWindow {
         });
     }
 
+    fn placed_session_addresses(&self) -> HashSet<String> {
+        let mut placed: HashSet<_> = self.model.all_addresses().into_iter().collect();
+        // The last document can still contain a pane removed from this screen.
+        for (machine, slot) in &self.documents {
+            if let Some(doc) = &slot.document {
+                placed.extend(doc.addresses((!machine.is_empty()).then_some(machine.as_str())));
+            }
+        }
+        placed
+    }
+
     fn terminals_listed(&mut self, v: Value, records: &[Value], window: &mut Window, cx: &mut Context<Self>) {
-        let placed: HashSet<_> = self.model.all_addresses().into_iter().collect();
-        let want = |address: &str| placed.contains(address) ||
-            self.documents.get(address.split_once('/').map_or("", |(m, _)| m)).is_some_and(|s| s.document.is_none());
-        // Keep a placed terminal's label even when the record disappears.
-        // Finished records also identify old panes on a fresh app start.
+        let placed = self.placed_session_addresses();
+        let want = |address: &str| {
+            let slot = self.documents.get(address.split_once('/').map_or("", |(m, _)| m));
+            placed.contains(address) || slot.is_some_and(|s| s.document.is_none()) ||
+                (slot.is_none() && self.initial_view.as_ref().is_some_and(|view| view.pane_sessions.contains_key(address)))
+        };
+        // An absent record proves neither closure nor a change of identity.
+        let before = self.pane_sessions.len();
         self.pane_sessions.retain(|address, _| want(address));
+        let mut labels_changed = self.pane_sessions.len() != before;
         for record in records {
             let Some(address) = record["address"].as_str().filter(|a| want(a)) else { continue };
-            if let Some(session) = spider_session(record) {
-                self.pane_sessions.insert(address.to_owned(), session.to_owned());
-            } else {
-                self.pane_sessions.remove(address);
+            let session = spider_session(record);
+            if self.pane_sessions.get(address).map(String::as_str) != session {
+                labels_changed = true;
+                if let Some(session) = session {
+                    self.pane_sessions.insert(address.to_owned(), session.to_owned());
+                } else {
+                    self.pane_sessions.remove(address);
+                }
             }
         }
         let mut list = v.get("terminals").cloned().unwrap_or(Value::Array(vec![]));
@@ -2363,6 +2386,7 @@ impl AppWindow {
         // A new sub-agent changes only this list; mods that show teams need to redraw.
         let terminals_changed = mods::publish_terminals(list);
         self.tend_terminals(true, window, cx);
+        if labels_changed { self.save_view(); }
         if terminals_changed {
             self.refresh_snapshot_mods(cx);
         }
@@ -2528,8 +2552,9 @@ impl AppWindow {
         if let Some(session) = session {
             self.reconcile_tab_snapshots();
             let (live, known) = (&self.live, &self.pane_sessions);
-            if self.tab_snapshots.adopt(&mut self.model, addr, session, |old| live.contains_key(old)) { return; }
-            if self.pane_slots.adopt(&mut self.model, addr, session, model::now_ms(), |old| {
+            let now = model::now_ms();
+            if self.tab_snapshots.adopt(&mut self.model, addr, session, (space, ctx), now, |old| live.contains_key(old)) { return; }
+            if self.pane_slots.adopt(&mut self.model, addr, session, (space, ctx), now, |old| {
                 !live.contains_key(old) && known.get(old).is_some_and(|label| label == session)
             }) { return; }
         }
@@ -2691,7 +2716,9 @@ impl AppWindow {
                 self.chrome.remove_slot(block);
                 return self.sync(window, cx);
             }
-            if closed && self.model.address_of(block).as_deref() == Some(t.address.as_str()) {
+            if closed && self.model.address_of(block).as_deref() == Some(t.address.as_str())
+                && self.require_document(t.address.split_once('/').map(|(m, _)| m)).is_ok()
+            {
                 self.remove_ended_pane(block, None);
                 return self.sync(window, cx);
             }
@@ -2922,7 +2949,9 @@ impl AppWindow {
                     self.chrome.remove_slot(&pane);
                     changed = true;
                 }
-            } else if self.model.address_of(&pane).as_deref() == Some(&addr) {
+            } else if self.model.address_of(&pane).as_deref() == Some(&addr)
+                && self.require_document(addr.split_once('/').map(|(m, _)| m)).is_ok()
+            {
                 let closed = match &result {
                     Ok(v) => matches!(v["reason"].as_str(), Some("exited" | "killed")),
                     Err(e) => crate::hc::error_kind(e) == Some("not_found"),
@@ -6959,6 +6988,12 @@ mod tests {
                 tab.root = original.clone();
                 this.model.add_space("box/s1", "Build", "/project", tab);
                 this.model.space_mut("box/s1").unwrap().machine = Some("box".into());
+                // The old layout is ready before the outage in each test case.
+                let mut slot = crate::mirror_sync::Slot::default();
+                slot.connection(true, None, None);
+                slot.available = true;
+                slot.document = Some(crate::mirror::Document::capture(&this.model, Some("box")));
+                this.documents.insert("box".into(), slot);
                 for i in 1..=4 {
                     this.pane_sessions.insert(format!("box/t{i}"), format!("agent{i}"));
                     this.live.insert(format!("box/t{i}"), json!({"state":"live", "labels":{"spider.session":format!("agent{i}")}}));
@@ -7022,6 +7057,27 @@ mod tests {
             assert!(root.find("box/p1").is_none(), "use a new pane after a manual split");
             assert!(this.model.pane_of("box/new1").is_some());
 
+            // A later outage can deliver its first replacement before any of
+            // its closure checks. The old snapshot must not shrink this tab.
+            seed(this);
+            let earlier = crate::model::now_ms().checked_sub(600_001).unwrap();
+            this.tab_snapshots.remember(&this.model, "box/p1", "agent1", |address| {
+                this.pane_sessions.get(address).map(String::as_str)
+            }, earlier).unwrap();
+            this.model.remove_pane("box/p1");
+            this.tab_snapshots.note_projection(&this.model, "box/tab");
+            let mut later = this.model.tab("box/tab").unwrap().root.clone();
+            this.live.clear();
+            arrive(this, 2);
+            later.find_mut("box/p2").unwrap().kind = crate::model::pane("unused", "box/new2").kind;
+            assert_eq!(this.model.tab("box/tab").unwrap().root, later);
+            for i in [3, 4] { close(this, i, window, cx); }
+            for i in [4, 3] {
+                arrive(this, i);
+                later.find_mut(&format!("box/p{i}")).unwrap().kind = crate::model::pane("unused", &format!("box/new{i}")).kind;
+            }
+            assert_eq!(this.model.tab("box/tab").unwrap().root, later);
+
             // Live neighbours, including an unlabelled terminal, stay put.
             seed(this);
             this.pane_sessions.remove("box/t4");
@@ -7031,6 +7087,21 @@ mod tests {
             let mut mixed = original.clone();
             mixed.find_mut("box/p1").unwrap().kind = crate::model::pane("unused", "box/new1").kind;
             assert_eq!(this.model.tab("box/tab").unwrap().root, mixed);
+
+            // A live original pane, or a pane already restored by this outage,
+            // must not be overwritten by a duplicate session.
+            for restored in [false, true] {
+                seed(this);
+                close(this, 2, window, cx);
+                close(this, 3, window, cx);
+                if restored {
+                    close(this, 1, window, cx);
+                    arrive(this, 1);
+                }
+                this.adopt("box/duplicate", "box/s1", Some("box/tab"), Some("agent1"));
+                assert_eq!(this.model.address_of("box/p1").as_deref(), Some(if restored { "box/new1" } else { "box/t1" }));
+                assert!(this.model.pane_of("box/duplicate").is_some());
+            }
 
             // Closing a pane on purpose cancels recovery of the tab.
             seed(this);
@@ -7059,6 +7130,144 @@ mod tests {
                 assert!(this.require_document(Some("box")).is_ok());
                 for i in [2, 4, 1, 3] { arrive(this, i); }
                 assert_eq!(this.model.tab("box/tab").unwrap().root, expected);
+            }
+        }));
+    }
+
+    fn pane_slot_fixture_document() -> crate::mirror::Document {
+        serde_json::from_value(serde_json::json!({"spaces":[{
+            "id":"s1", "name":"Build", "folder":"/project", "tabs":[{
+                "id":"tab", "name":"Agents", "root":{"id":"row", "type":"row", "children":[
+                    {"id":"p1", "type":"block", "size":{"weight":0.3}, "content":{"terminal":"t1"}},
+                    {"id":"p2", "type":"block", "size":{"weight":0.7}, "content":{"terminal":"t2"}}
+                ]}
+            }]
+        }]})).unwrap()
+    }
+
+    fn pane_slot_connect(this: &mut super::AppWindow, state: &str, window: &mut gpui::Window, cx: &mut gpui::Context<super::AppWindow>) {
+        this.documents_updated(Some(serde_json::json!({"machines":[{"name":"box","state":state}]})), vec![], window, cx);
+    }
+
+    fn pane_slot_read(this: &mut super::AppWindow, window: &mut gpui::Window, cx: &mut gpui::Context<super::AppWindow>) {
+        this.documents_updated(None, vec![("box".into(), crate::mirror_sync::Outcome::Read(pane_slot_fixture_document(), 1))], window, cx);
+    }
+
+    fn pane_slot_list(this: &mut super::AppWindow, present: bool, window: &mut gpui::Window, cx: &mut gpui::Context<super::AppWindow>) {
+        use serde_json::json;
+        let records = if present {
+            (1..=2).map(|i| json!({"address":format!("box/t{i}"), "state":"live", "labels":{"spider.session":format!("agent{i}")}})).collect()
+        } else { Vec::new() };
+        this.terminals_listed(json!({"terminals":records}), &records, window, cx);
+    }
+
+    fn pane_slot_missing(this: &mut super::AppWindow, window: &mut gpui::Window, cx: &mut gpui::Context<super::AppWindow>) {
+        use serde_json::json;
+        let checked = (1..=2).map(|i| (format!("box/p{i}"), format!("box/t{i}"),
+            Err(crate::hc::RpcError(json!({"data":{"kind":"not_found"}})).into()))).collect();
+        this.checked_closed(this.core_generation, checked, window, cx);
+    }
+
+    fn pane_slot_assert_return(this: &mut super::AppWindow, mut expected: super::Node) {
+        assert!(this.model.tab("box/tab").is_none(), "confirmed dead panes are removed once the document is ready");
+        for i in [2, 1] {
+            let addr = format!("box/new{i}");
+            this.live.insert(addr.clone(), serde_json::json!({"state":"live"}));
+            this.adopt(&addr, "box/s1", Some("box/tab"), Some(&format!("agent{i}")));
+            expected.find_mut(&format!("box/p{i}")).unwrap().kind = crate::model::pane("unused", &addr).kind;
+        }
+        assert_eq!(this.model.tab("box/tab").unwrap().root, expected);
+    }
+
+    #[test]
+    fn pane_slot_reconnect_waits_for_current_document() {
+        in_own_process("pane_slot_reconnect_order");
+    }
+
+    #[gpui::test]
+    fn pane_slot_reconnect_order(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("pane_slot_reconnect_order") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({"id":"root", "type":"row", "children":[]}));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            pane_slot_connect(this, "connected", window, cx);
+            pane_slot_read(this, window, cx);
+            let original = this.model.tab("box/tab").unwrap().root.clone();
+            pane_slot_list(this, true, window, cx);
+            pane_slot_connect(this, "unavailable", window, cx);
+            pane_slot_connect(this, "connected", window, cx);
+            pane_slot_missing(this, window, cx);
+            pane_slot_list(this, false, window, cx);
+            let retained = this.model.tab("box/tab").map(|tab| tab.root.clone());
+            pane_slot_read(this, window, cx);
+            assert!(this.overlays.is_empty(), "re-reading the unchanged layout must not raise a conflict");
+            assert_eq!(retained, Some(original.clone()), "closure replies must not erase panes before the read");
+            pane_slot_missing(this, window, cx);
+            pane_slot_assert_return(this, original);
+        }));
+    }
+
+    #[test]
+    fn pane_slot_session_labels_survive_app_restart() {
+        in_own_process("pane_slot_reopen_view");
+    }
+
+    #[gpui::test]
+    fn pane_slot_reopen_view(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("pane_slot_reopen_view") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({"id":"root", "type":"row", "children":[]}));
+        let original = cx.update(|window, cx| view.update(cx, |this, cx| {
+            pane_slot_connect(this, "connected", window, cx);
+            pane_slot_read(this, window, cx);
+            pane_slot_list(this, true, window, cx);
+            pane_slot_connect(this, "unavailable", window, cx);
+            pane_slot_list(this, false, window, cx);
+            this.model.tab("box/tab").unwrap().root.clone()
+        }));
+        cx.update(|window, cx| {
+            let (_send, receive) = async_channel::unbounded();
+            let reopened = cx.new(|cx| super::AppWindow::with_file_events(crate::hc::offline(), receive, None, window, cx));
+            reopened.update(cx, |this, cx| {
+                // Startup can save the local document first, before the box even appears in the listing.
+                this.documents_updated(None, vec![(String::new(), crate::mirror_sync::Outcome::Read(Default::default(), 1))], window, cx);
+                pane_slot_list(this, false, window, cx);
+                pane_slot_connect(this, "connected", window, cx);
+                pane_slot_read(this, window, cx);
+                pane_slot_missing(this, window, cx);
+                pane_slot_assert_return(this, original);
+            });
+        });
+    }
+
+    #[test]
+    fn pane_slot_explicit_placement_wins() {
+        in_own_process("pane_slot_placement_labels");
+    }
+
+    #[gpui::test]
+    fn pane_slot_placement_labels(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("pane_slot_placement_labels") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({"id":"root", "type":"row", "children":[]}));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            for (closed_first, space, tab) in [
+                (false, "box/s1", "box/another-tab"),
+                (true, "box/other-space", "box/other-tab"),
+            ] {
+                this.model = Default::default();
+                this.documents.remove("box");
+                this.tab_snapshots = Default::default();
+                pane_slot_connect(this, "connected", window, cx);
+                pane_slot_read(this, window, cx);
+                pane_slot_list(this, true, window, cx);
+                this.live.clear();
+                if closed_first { pane_slot_missing(this, window, cx); }
+                this.adopt("box/new1", space, Some(tab), Some("agent1"));
+                let pane = this.model.pane_of("box/new1").unwrap();
+                assert_eq!(this.model.space_of(&pane).unwrap().id, space);
+                assert_eq!(this.model.tab_of(&pane).unwrap().id, tab);
+                assert_ne!(pane, "box/p1");
             }
         }));
     }

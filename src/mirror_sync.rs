@@ -4,7 +4,7 @@ use crate::{
     mirror::Document,
 };
 use serde_json::json;
-use std::{sync::mpsc, time::Duration};
+use std::{sync::{Arc, mpsc}, time::Duration};
 
 #[derive(Default)]
 pub struct Slot {
@@ -15,14 +15,36 @@ pub struct Slot {
     pub connected: bool,
     pub legacy_child_lifetime: bool,
     connected_since: Option<u64>,
-    pub pending: Option<mpsc::Receiver<Outcome>>,
+    pending: Option<Pending>,
     pub dirty: bool,
     pub blocked: bool,
     pub error: Option<String>,
     pub notified_error: Option<String>,
 }
 
+struct Pending {
+    id: Arc<()>,
+    reply: mpsc::Receiver<Outcome>,
+    superseded: bool,
+}
+
 impl Slot {
+    pub fn start_round(&mut self) -> (Arc<()>, mpsc::Sender<Outcome>) {
+        let (send, reply) = mpsc::channel();
+        let id = Arc::new(());
+        self.pending = Some(Pending { id: id.clone(), reply, superseded: false });
+        (id, send)
+    }
+
+    pub fn finish_round(&mut self, id: &Arc<()>) -> Option<Outcome> {
+        if !self.pending.as_ref().is_some_and(|p| Arc::ptr_eq(&p.id, id)) { return None; }
+        self.take_round()?.try_recv().ok()
+    }
+
+    pub fn take_round(&mut self) -> Option<mpsc::Receiver<Outcome>> {
+        self.pending.take().filter(|p| !p.superseded).map(|p| p.reply)
+    }
+
     pub fn layout(&self) -> &'static str {
         if self.available { "ready" }
         else if self.connected && !self.read_attempted { "loading" }
@@ -34,7 +56,12 @@ impl Slot {
     }
 
     pub fn connection(&mut self, connected: bool, since: Option<u64>, reason: Option<String>) {
-        if connected && (!self.connected || self.connected_since != since) {
+        let reconnecting = connected && (!self.connected || self.connected_since != since);
+        if (reconnecting || !connected) && let Some(pending) = &mut self.pending {
+            // Let the old round finish, but only a new read can make this layout ready.
+            pending.superseded = true;
+        }
+        if reconnecting {
             self.blocked = false;
             self.dirty = true;
             self.available = false;
@@ -139,14 +166,29 @@ mod tests {
         assert!(!slot.ready());
         slot.dirty = true;
         assert!(slot.ready());
-        let (_tx, rx) = mpsc::channel();
-        slot.pending = Some(rx);
+        let (_id, _tx) = slot.start_round();
         assert!(!slot.ready());
-        slot.pending = None;
+        slot.take_round();
         slot.dirty = false;
         assert!(!slot.ready());
         slot.blocked = false;
         assert!(slot.ready());
+    }
+
+    #[test]
+    fn pane_slot_obsolete_document_reply_cannot_make_reconnect_ready() {
+        let mut slot = Slot::default();
+        slot.connection(true, Some(1), None);
+        let (old, send) = slot.start_round();
+        send.send(Outcome::Written(Document::default(), 10)).unwrap();
+        slot.connection(false, None, None);
+        slot.connection(true, Some(2), None);
+        assert!(slot.finish_round(&old).is_none(), "a reply from the old connection is not the current layout");
+        assert!(slot.ready());
+        let (current, send) = slot.start_round();
+        send.send(Outcome::Read(Document::default(), 11)).unwrap();
+        assert!(slot.finish_round(&old).is_none());
+        assert!(matches!(slot.finish_round(&current), Some(Outcome::Read(_, 11))));
     }
 
     #[test]
