@@ -538,6 +538,7 @@ pub struct AppWindow {
     documents: std::collections::BTreeMap<String, crate::mirror_sync::Slot>,
     initial_view: Option<crate::mirror::View>,
     pane_slots: crate::pane_slots::PaneSlots,
+    tab_snapshots: crate::pane_slots::TabSnapshots,
     pane_sessions: HashMap<String, String>,
     pointer: Point<Pixels>,
     /// Where a press on a `window_drag` node started, until it moves the window.
@@ -594,6 +595,7 @@ impl AppWindow {
         let mut initial_view: Option<crate::mirror::View> = std::fs::read_to_string(file("view.json"))
             .ok().and_then(|s| serde_json::from_str(&s).ok());
         let pane_slots = initial_view.as_mut().map(|view| std::mem::take(&mut view.pane_slots)).unwrap_or_default();
+        let tab_snapshots = initial_view.as_mut().map(|view| std::mem::take(&mut view.tab_snapshots)).unwrap_or_default();
         let mut w = AppWindow {
             core,
             runtime,
@@ -666,6 +668,7 @@ impl AppWindow {
             },
             initial_view,
             pane_slots,
+            tab_snapshots,
             pane_sessions: HashMap::new(),
             pointer: Point::default(),
             drag_from: None,
@@ -1399,7 +1402,9 @@ impl AppWindow {
             view.preserve_unloaded(saved, |machine| self.documents.get(machine.unwrap_or("")).is_some_and(|s| s.document.is_some()));
         }
         self.pane_slots.prune(model::now_ms());
+        self.reconcile_tab_snapshots();
         view.pane_slots = self.pane_slots.clone();
+        view.tab_snapshots = self.tab_snapshots.clone();
         let view = serde_json::to_string_pretty(&view).unwrap_or_default() + "\n";
         if self.documents.values().any(|s| s.document.is_some()) && view != self.written_view && write_atomic(&file("view.json"), &view) {
             self.written_view = view;
@@ -2456,7 +2461,9 @@ impl AppWindow {
                 self.initial_view = Some(view);
                 let disappearing = self.model.spaces.iter().filter(|s| s.machine.as_deref().is_some_and(|m| !states.contains_key(m)))
                     .flat_map(|s| &s.tabs).flat_map(|t| t.root.terminals()).map(|n| n.id.clone()).collect::<Vec<_>>();
-                for pane in disappearing { self.remember_pane_slot(&pane, None); }
+                self.reconcile_tab_snapshots();
+                for pane in disappearing { self.remember_pane_close(&pane, None); }
+                self.tab_snapshots.unload(|m| !states.contains_key(m));
             }
             self.documents.retain(|m, _| m.is_empty() || states.contains_key(m.as_str()));
             let before = self.model.spaces.len();
@@ -2766,7 +2773,9 @@ impl AppWindow {
     /// Puts a verified live terminal in its old pane slot or where its labels say.
     fn adopt(&mut self, addr: &str, space: &str, ctx: Option<&str>, session: Option<&str>) {
         if let Some(session) = session {
+            self.reconcile_tab_snapshots();
             let (live, known) = (&self.live, &self.pane_sessions);
+            if self.tab_snapshots.adopt(&mut self.model, addr, session, |old| live.contains_key(old)) { return; }
             if self.pane_slots.adopt(&mut self.model, addr, session, model::now_ms(), |old| {
                 !live.contains_key(old) && known.get(old).is_some_and(|label| label == session)
             }) { return; }
@@ -2844,13 +2853,35 @@ impl AppWindow {
         }
     }
 
-    fn remember_pane_slot(&mut self, pane: &str, record: Option<&Value>) {
+    fn reconcile_tab_snapshots(&mut self) {
+        self.tab_snapshots.reconcile(&self.model, model::now_ms(), |machine| {
+            self.documents.get(machine.unwrap_or("")).is_some_and(|slot| slot.document.is_some())
+        });
+    }
+
+    fn remember_pane_close(&mut self, pane: &str, record: Option<&Value>) {
         let Some(address) = self.model.address_of(pane) else { return };
+        let session_at = |address: &str| self.live.get(address).map(spider_session)
+            .unwrap_or_else(|| self.pane_sessions.get(address).map(String::as_str));
         let session = self.live.get(&address).or(record).map(spider_session)
             .unwrap_or_else(|| self.pane_sessions.get(&address).map(String::as_str));
         if let Some(session) = session {
-            self.pane_slots.remember(&self.model, pane, session, model::now_ms());
+            let now = model::now_ms();
+            if let Some(tab) = self.tab_snapshots.remember(&self.model, pane, session, session_at, now) {
+                // The full tree supersedes older neighbour-based slots in this tab.
+                self.pane_slots.forget_tab(&tab);
+            } else {
+                self.pane_slots.remember(&self.model, pane, session, now);
+            }
         }
+    }
+
+    fn remove_ended_pane(&mut self, pane: &str, record: Option<&Value>) {
+        let Some(tab) = self.model.tab_of(pane).map(|t| t.id.clone()) else { return };
+        self.reconcile_tab_snapshots();
+        self.remember_pane_close(pane, record);
+        self.model.remove_pane(pane);
+        self.tab_snapshots.note_projection(&self.model, &tab);
     }
 
     fn terminal_ended(&mut self, block: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -2878,8 +2909,7 @@ impl AppWindow {
                 return self.sync(window, cx);
             }
             if closed && self.model.address_of(block).as_deref() == Some(t.address.as_str()) {
-                self.remember_pane_slot(block, None);
-                self.model.remove_pane(block);
+                self.remove_ended_pane(block, None);
                 return self.sync(window, cx);
             }
         }
@@ -3116,8 +3146,7 @@ impl AppWindow {
                 };
                 if closed {
                     self.notify_launch_failure(&addr, window, cx);
-                    self.remember_pane_slot(&pane, result.as_ref().ok());
-                    self.model.remove_pane(&pane);
+                    self.remove_ended_pane(&pane, result.as_ref().ok());
                     changed = true;
                 }
             }
@@ -3487,9 +3516,8 @@ impl AppWindow {
                     self.confirm("Close space?", &detail, "space.close", json!({ "id": id, "confirmed": true }), window, cx);
                     return;
                 }
-                let panes = self.model.space(&id).into_iter().flat_map(|s| &s.tabs)
-                    .flat_map(|t| t.root.terminals()).map(|n| n.id.clone()).collect::<Vec<_>>();
-                for pane in panes { self.remember_pane_slot(&pane, None); }
+                self.pane_slots.forget_space(&id);
+                self.tab_snapshots.forget_space(&id);
                 let addrs = self.model.remove_space(&id);
                 self.close_terminals(addrs, window, cx);
             }
@@ -3543,9 +3571,8 @@ impl AppWindow {
                     args["confirmed"] = a.get("confirmed").cloned().unwrap_or(Value::Null);
                     return self.dispatch("space.close", &args, person, window, cx);
                 }
-                let panes = self.model.tab(&id).into_iter().flat_map(|t| t.root.terminals())
-                    .map(|n| n.id.clone()).collect::<Vec<_>>();
-                for pane in panes { self.remember_pane_slot(&pane, None); }
+                self.pane_slots.forget_tab(&id);
+                self.tab_snapshots.forget_tab(&id);
                 let (addrs, _) = self.model.remove_tab(&id);
                 self.close_terminals(addrs, window, cx);
             }
@@ -3626,7 +3653,8 @@ impl AppWindow {
                     return self.dispatch("tab.close", &json!({ "id": id }), person, window, cx);
                 }
                 let addr = self.model.address_of(&pane);
-                self.remember_pane_slot(&pane, None);
+                self.pane_slots.forget_tab(&c.id);
+                self.tab_snapshots.forget_tab(&c.id);
                 self.model.remove_pane(&pane);
                 self.close_terminals(addr.into_iter().collect(), window, cx);
             }
@@ -8163,6 +8191,141 @@ export default class TestSettings extends Settings {
             assert_eq!(root.terminals().into_iter().filter_map(|n| n.terminal()).collect::<Vec<_>>(), ["t1", "t2", "t3"]);
             assert_eq!(this.model.address_of("p1").as_deref(), Some("t1"));
         });
+    }
+
+    #[test]
+    fn pane_slot_restores_a_tab_after_reboot() {
+        in_own_process("pane_slot_tab_reboot");
+    }
+
+    #[gpui::test]
+    fn pane_slot_tab_reboot(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("pane_slot_tab_reboot") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({"id":"root", "type":"row", "children":[]}));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            let original: super::Node = serde_json::from_value(json!({
+                "id":"box/tab", "type":"row", "children":[
+                    {"id":"box/left", "type":"column", "size":{"weight":0.35}, "children":[
+                        {"id":"box/p1", "type":"block", "size":{"weight":0.2}, "content":{"terminal":"box/t1"}},
+                        {"id":"box/p2", "type":"block", "size":{"weight":0.3}, "content":{"terminal":"box/t2"}},
+                        {"id":"box/p3", "type":"block", "size":{"weight":0.5}, "content":{"terminal":"box/t3"}}
+                    ]},
+                    {"id":"box/p4", "type":"block", "size":{"weight":0.65}, "content":{"terminal":"box/t4"}}
+                ]
+            })).unwrap();
+            let seed = |this: &mut super::AppWindow| {
+                this.model = Default::default();
+                this.live.clear();
+                this.pane_sessions.clear();
+                this.tab_snapshots = Default::default();
+                this.pane_slots = Default::default();
+                let mut tab = super::Tab::new("box/tab", "Agents", "box/p1", "box/t1");
+                tab.root = original.clone();
+                this.model.add_space("box/s1", "Build", "/project", tab);
+                this.model.space_mut("box/s1").unwrap().machine = Some("box".into());
+                for i in 1..=4 {
+                    this.pane_sessions.insert(format!("box/t{i}"), format!("agent{i}"));
+                    this.live.insert(format!("box/t{i}"), json!({"state":"live", "labels":{"spider.session":format!("agent{i}")}}));
+                }
+            };
+            let close = |this: &mut super::AppWindow, i, window: &mut gpui::Window, cx: &mut gpui::Context<super::AppWindow>| {
+                let addr = format!("box/t{i}");
+                this.live.remove(&addr);
+                let result = if i == 2 {
+                    Err(crate::hc::RpcError(json!({"data":{"kind":"not_found"}})).into())
+                } else {
+                    Ok(json!({"state":"finished", "reason":"exited", "labels":{"spider.session":format!("agent{i}")}}))
+                };
+                this.checked_closed(this.core_generation, vec![(format!("box/p{i}"), addr, result)], window, cx);
+            };
+            let arrive = |this: &mut super::AppWindow, i| {
+                let addr = format!("box/new{i}");
+                let session = format!("agent{i}");
+                this.live.insert(addr.clone(), json!({"state":"live"}));
+                this.pane_sessions.insert(addr.clone(), session.clone());
+                this.adopt(&addr, "box/s1", Some("box/tab"), Some(&session));
+            };
+            let mut expected = original.clone();
+            for i in 1..=4 {
+                expected.find_mut(&format!("box/p{i}")).unwrap().kind = crate::model::pane("unused", &format!("box/new{i}")).kind;
+            }
+            for order in [[1, 2, 3, 4], [4, 3, 2, 1], [3, 1, 4, 2]] {
+                seed(this);
+                for i in 1..=4 { close(this, i, window, cx); }
+                assert!(this.model.tab("box/tab").is_none());
+                for i in order { arrive(this, i); }
+                let space = this.model.space("box/s1").unwrap();
+                assert_eq!(space.name, "Build");
+                let tab = space.tab("box/tab").unwrap();
+                assert_eq!(tab.name, "Agents");
+                assert_eq!(tab.root, expected, "arrival order {order:?}");
+            }
+
+            seed(this);
+            for i in 1..=4 { close(this, i, window, cx); }
+            this.adopt("other/new1", "other/s1", Some("other/tab"), Some("agent1"));
+            assert!(this.model.tab("box/tab").is_none());
+            assert_eq!(this.model.tab_of(&this.model.pane_of("other/new1").unwrap()).unwrap().id, "other/tab");
+            for i in [3, 1] { arrive(this, i); }
+            let root = &this.model.tab("box/tab").unwrap().root;
+            assert_eq!(root.terminals().iter().filter_map(|n| n.terminal()).collect::<Vec<_>>(), ["box/new1", "box/new3"]);
+            let parent = root.parent_of("box/p1").unwrap();
+            assert_eq!(parent.axis(), Some(super::Axis::Column));
+            assert_eq!(parent.children().iter().map(|n| n.size).collect::<Vec<_>>(), [
+                Some(crate::layout::Size::Weight { weight: 0.2 / 0.7 }),
+                Some(crate::layout::Size::Weight { weight: 0.5 / 0.7 }),
+            ]);
+
+            seed(this);
+            close(this, 1, window, cx);
+            assert!(this.model.split("box/p4", super::Axis::Column, "box/manual", "box/manual-term"));
+            this.live.insert("box/manual-term".into(), json!({"state":"live"}));
+            arrive(this, 1);
+            let root = &this.model.tab("box/tab").unwrap().root;
+            assert!(root.find("box/manual").is_some());
+            assert!(root.find("box/p1").is_none(), "use a new pane after a manual split");
+            assert!(this.model.pane_of("box/new1").is_some());
+
+            // Live neighbours, including an unlabelled terminal, stay put.
+            seed(this);
+            this.pane_sessions.remove("box/t4");
+            this.live.insert("box/t4".into(), json!({"state":"live"}));
+            close(this, 1, window, cx);
+            arrive(this, 1);
+            let mut mixed = original.clone();
+            mixed.find_mut("box/p1").unwrap().kind = crate::model::pane("unused", "box/new1").kind;
+            assert_eq!(this.model.tab("box/tab").unwrap().root, mixed);
+
+            // Closing a pane on purpose cancels recovery of the tab.
+            seed(this);
+            close(this, 1, window, cx);
+            this.dispatch("pane.close", &json!({"pane":"box/p2"}), true, window, cx);
+            arrive(this, 1);
+            assert!(this.model.address_of("box/p1").is_none());
+            assert!(this.model.pane_of("box/t2").is_none());
+            assert!(this.model.pane_of("box/new1").is_some());
+
+            // Inventory removal also captures the intact tree, before the
+            // entire machine's document disappears from the window model.
+            for reload_old_tab in [false, true] {
+                seed(this);
+                let doc = if reload_old_tab {
+                    crate::mirror::Document::capture(&this.model, Some("box"))
+                } else {
+                    crate::mirror::Document::default()
+                };
+                assert!(this.documents_updated(Some(json!({"machines":[]})), vec![], window, cx));
+                assert!(this.model.tab("box/tab").is_none());
+                this.live.clear();
+                this.documents_updated(Some(json!({"machines":[{"name":"box","state":"connected"}]})), vec![], window, cx);
+                let read = crate::mirror_sync::Outcome::Read(doc, 1);
+                this.documents_updated(None, vec![("box".into(), read)], window, cx);
+                assert!(this.require_document(Some("box")).is_ok());
+                for i in [2, 4, 1, 3] { arrive(this, i); }
+                assert_eq!(this.model.tab("box/tab").unwrap().root, expected);
+            }
+        }));
     }
 
     #[test]

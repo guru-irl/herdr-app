@@ -153,7 +153,7 @@ the highlighted line shows where it will land.
   When a core change is needed, `terminal.keep` / `terminal.park` acknowledge
   with `pending: true`, then apply after the machine replies; failures show a toast.
   Normal quit waits for pending terminal changes and layout writes; remote waits are bounded.
-  If Spider relaunches a terminal with the same `spider.session` label on the same machine, Herdr tries to reuse its closed pane's slot for seven days. It leaves live panes alone and uses normal adoption if the old slot no longer fits.
+  If Spider relaunches terminals with the same `spider.session` labels on the same machine, Herdr restores their old splits as they return. It remembers the layout for seven days after the first unexpected close. It never replaces a live terminal. A manual layout change cancels the saved layout.
   An id Herdr doesn't know becomes a new space or tab (unnamed: Herdr's names).
   Terminals without the labels (another app's) stay out of Herdr's
   screens, and so do other machines' terminals, unless Herdr started them

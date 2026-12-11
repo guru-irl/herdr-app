@@ -148,7 +148,7 @@ A terminal started with hc opts into the window with `herdr.space=<id>`.
 `herdr.tab=<id>` chooses its tab; without it, Herdr creates a tab in that space.
 In a tab that exists, the pane goes after the last one and takes half of the
 widest pane's share, so panes adopted again and again keep a usable size.
-A replacement with the same `spider.session` label can reclaim its closed pane's slot on the same machine for seven days. It does not replace a live terminal.
+When Spider sessions return with the same `spider.session` labels on the same machine, Herdr restores the old splits as each session returns. It remembers the layout for seven days after the first unexpected close. It never replaces a live terminal. Editing the layout cancels recovery of the saved splits.
 Workers without a label or a pane stay hidden. Do not add labels just to run a
 background worker. Use app commands when the user wants to see a new tab or
 split, hc for orchestration that need not change the screen.
