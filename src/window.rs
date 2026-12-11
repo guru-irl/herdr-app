@@ -469,6 +469,8 @@ pub struct AppWindow {
     /// Each machine owns a document; the empty key is this core.
     documents: std::collections::BTreeMap<String, crate::mirror_sync::Slot>,
     initial_view: Option<crate::mirror::View>,
+    pane_slots: crate::pane_slots::PaneSlots,
+    pane_sessions: HashMap<String, String>,
     pointer: Point<Pixels>,
     /// Where a press on a `window_drag` node started, until it moves the window.
     drag_from: Option<Point<Pixels>>,
@@ -521,6 +523,9 @@ impl AppWindow {
         }
         mods::note_fonts(cx);
         let seen = std::fs::read_to_string(file("seen.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let mut initial_view: Option<crate::mirror::View> = std::fs::read_to_string(file("view.json"))
+            .ok().and_then(|s| serde_json::from_str(&s).ok());
+        let pane_slots = initial_view.as_mut().map(|view| std::mem::take(&mut view.pane_slots)).unwrap_or_default();
         let mut w = AppWindow {
             core,
             runtime,
@@ -588,7 +593,9 @@ impl AppWindow {
                 local.connection(true, None, None);
                 [(String::new(), local)].into()
             },
-            initial_view: std::fs::read_to_string(file("view.json")).ok().and_then(|s| serde_json::from_str(&s).ok()),
+            initial_view,
+            pane_slots,
+            pane_sessions: HashMap::new(),
             pointer: Point::default(),
             drag_from: None,
             titlebar_applied: None,
@@ -801,7 +808,7 @@ impl AppWindow {
                     if watching { this.documents.entry(String::new()).or_default().connection(true, None, None); }
                     let changed = this.documents_updated(machines, vec![], window, cx);
                     match listed {
-                        Some(v) => this.terminals_listed(v, window, cx),
+                        Some(v) => this.terminals_listed(v, event_lines.records(), window, cx),
                         None => this.tend_terminals(false, window, cx),
                     }
                     if changed { this.sync(window, cx); }
@@ -1217,6 +1224,8 @@ impl AppWindow {
         if let Some(saved) = &self.initial_view {
             view.preserve_unloaded(saved, |machine| self.documents.get(machine.unwrap_or("")).is_some_and(|s| s.document.is_some()));
         }
+        self.pane_slots.prune(model::now_ms());
+        view.pane_slots = self.pane_slots.clone();
         let view = serde_json::to_string_pretty(&view).unwrap_or_default() + "\n";
         if self.documents.values().any(|s| s.document.is_some()) && view != self.written_view && write_atomic(&file("view.json"), &view) {
             self.written_view = view;
@@ -1608,14 +1617,18 @@ impl AppWindow {
                     this.refresh_snapshot_mods(cx);
                 }
                 TerminalEvent::SelectionChanged => this.publish_selection(&addr, window, cx),
-                TerminalEvent::Ended => this.terminal_ended(&block, window, cx),
+                TerminalEvent::Ended if this.terms.get(&block).is_some_and(|t| t.address == addr) => this.terminal_ended(&block, window, cx),
+                TerminalEvent::Ended => {},
                 TerminalEvent::ContextMenu(at) => {
                     this.open_menu("pane", json!({ "pane": block.trim_end_matches(SWAP), "terminal": addr }), Some(*at), window, cx)
                 }
                 TerminalEvent::Notice { title, body } => this.error_notice(title, body, window, cx),
             });
             let focus = view.read(cx).focus_handle().clone();
-            if let Some(previous) = self.terms.insert(id, Term { view, address, focus, _sub: sub }) {
+            if let Some(previous) = self.terms.insert(id, Term { view, address, focus: focus.clone(), _sub: sub }) {
+                if previous.focus.contains_focused(window, cx) {
+                    focus.focus(window, cx);
+                }
                 self.publish_selection(&previous.address, window, cx);
             }
         }
@@ -2225,6 +2238,9 @@ impl AppWindow {
                     view.preserve_unloaded(saved, |m| self.documents.get(m.unwrap_or("")).is_some_and(|s| s.document.is_some()));
                 }
                 self.initial_view = Some(view);
+                let disappearing = self.model.spaces.iter().filter(|s| s.machine.as_deref().is_some_and(|m| !states.contains_key(m)))
+                    .flat_map(|s| &s.tabs).flat_map(|t| t.root.terminals()).map(|n| n.id.clone()).collect::<Vec<_>>();
+                for pane in disappearing { self.remember_pane_slot(&pane, None); }
             }
             self.documents.retain(|m, _| m.is_empty() || states.contains_key(m.as_str()));
             let before = self.model.spaces.len();
@@ -2304,7 +2320,21 @@ impl AppWindow {
         });
     }
 
-    fn terminals_listed(&mut self, v: Value, window: &mut Window, cx: &mut Context<Self>) {
+    fn terminals_listed(&mut self, v: Value, records: &[Value], window: &mut Window, cx: &mut Context<Self>) {
+        let placed: HashSet<_> = self.model.all_addresses().into_iter().collect();
+        let want = |address: &str| placed.contains(address) ||
+            self.documents.get(address.split_once('/').map_or("", |(m, _)| m)).is_some_and(|s| s.document.is_none());
+        // Keep a placed terminal's label even when the record disappears.
+        // Finished records also identify old panes on a fresh app start.
+        self.pane_sessions.retain(|address, _| want(address));
+        for record in records {
+            let Some(address) = record["address"].as_str().filter(|a| want(a)) else { continue };
+            if let Some(session) = spider_session(record) {
+                self.pane_sessions.insert(address.to_owned(), session.to_owned());
+            } else {
+                self.pane_sessions.remove(address);
+            }
+        }
         let mut list = v.get("terminals").cloned().unwrap_or(Value::Array(vec![]));
         let mut live = HashMap::new();
         for t in list.as_array_mut().into_iter().flatten() {
@@ -2460,19 +2490,24 @@ impl AppWindow {
             let ready = cx.background_executor().spawn(async move {
                 let record = core.call("terminal.get", json!({"terminal":address}))?;
                 let machine = address.split_once('/').map(|(m, _)| m);
-                if !adoptable(&record, &wanted_space, wanted_tab.as_deref(), machine) { return Ok(false); }
+                if !adoptable(&record, &wanted_space, wanted_tab.as_deref(), machine) { return Ok(None); }
                 if record["keep"].as_bool() != Some(true) {
                     core.call("terminal.keep", json!({"terminal":address,"keep":true}))?;
                 }
-                anyhow::Ok(true)
+                anyhow::Ok(Some(record))
             }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.changing_terminals.remove(&addr);
                 if generation != this.core_generation || this.draining { return; }
-                if matches!(ready, Ok(true)) && this.model.pane_of(&addr).is_none()
+                if let Ok(Some(record)) = ready
+                    && this.live.contains_key(&addr) && this.model.pane_of(&addr).is_none()
+                    && !this.closing_terminals.contains_key(&addr)
                     && this.require_document(addr.split_once('/').map(|(m, _)| m)).is_ok()
                 {
-                    this.adopt(&addr, &space, tab.as_deref());
+                    if let Some(session) = spider_session(&record) {
+                        this.pane_sessions.insert(addr.clone(), session.to_owned());
+                    }
+                    this.adopt(&addr, &space, tab.as_deref(), spider_session(&record));
                     this.sync(window, cx);
                     this.flush_documents(false, window, cx);
                 }
@@ -2483,7 +2518,13 @@ impl AppWindow {
     /// Puts a live terminal where its labels say, without changing what's
     /// shown. A space or tab the app doesn't know is made under the label's
     /// id, unnamed (called Herdr's way).
-    fn adopt(&mut self, addr: &str, space: &str, ctx: Option<&str>) {
+    fn adopt(&mut self, addr: &str, space: &str, ctx: Option<&str>, session: Option<&str>) {
+        if let Some(session) = session {
+            let (live, known) = (&self.live, &self.pane_sessions);
+            if self.pane_slots.adopt(&mut self.model, addr, session, model::now_ms(), |old| {
+                !live.contains_key(old) && known.get(old).is_some_and(|label| label == session)
+            }) { return; }
+        }
         let machine = addr.split_once('/').map(|(m, _)| m.to_owned());
         let pane = self.model.fresh_id_on("p", machine.as_deref());
         let ctx_id = ctx.map(str::to_owned).unwrap_or_else(|| self.model.fresh_id_on("tb", machine.as_deref()));
@@ -2576,6 +2617,15 @@ impl AppWindow {
         }
     }
 
+    fn remember_pane_slot(&mut self, pane: &str, record: Option<&Value>) {
+        let Some(address) = self.model.address_of(pane) else { return };
+        let session = self.live.get(&address).or(record).map(spider_session)
+            .unwrap_or_else(|| self.pane_sessions.get(&address).map(String::as_str));
+        if let Some(session) = session {
+            self.pane_slots.remember(&self.model, pane, session, model::now_ms());
+        }
+    }
+
     fn terminal_ended(&mut self, block: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(pane) = block.strip_suffix(SWAP) {
             self.swapped.remove(pane);
@@ -2601,6 +2651,7 @@ impl AppWindow {
                 return self.sync(window, cx);
             }
             if closed && self.model.address_of(block).as_deref() == Some(t.address.as_str()) {
+                self.remember_pane_slot(block, None);
                 self.model.remove_pane(block);
                 return self.sync(window, cx);
             }
@@ -2832,12 +2883,13 @@ impl AppWindow {
                     changed = true;
                 }
             } else if self.model.address_of(&pane).as_deref() == Some(&addr) {
-                let closed = match result {
+                let closed = match &result {
                     Ok(v) => matches!(v["reason"].as_str(), Some("exited" | "killed")),
-                    Err(e) => crate::hc::error_kind(&e) == Some("not_found"),
+                    Err(e) => crate::hc::error_kind(e) == Some("not_found"),
                 };
                 if closed {
                     self.notify_launch_failure(&addr, window, cx);
+                    self.remember_pane_slot(&pane, result.as_ref().ok());
                     self.model.remove_pane(&pane);
                     changed = true;
                 }
@@ -3208,6 +3260,9 @@ impl AppWindow {
                     self.confirm("Close space?", &detail, "space.close", json!({ "id": id, "confirmed": true }), window, cx);
                     return;
                 }
+                let panes = self.model.space(&id).into_iter().flat_map(|s| &s.tabs)
+                    .flat_map(|t| t.root.terminals()).map(|n| n.id.clone()).collect::<Vec<_>>();
+                for pane in panes { self.remember_pane_slot(&pane, None); }
                 let addrs = self.model.remove_space(&id);
                 self.close_terminals(addrs, window, cx);
             }
@@ -3261,6 +3316,9 @@ impl AppWindow {
                     args["confirmed"] = a.get("confirmed").cloned().unwrap_or(Value::Null);
                     return self.dispatch("space.close", &args, person, window, cx);
                 }
+                let panes = self.model.tab(&id).into_iter().flat_map(|t| t.root.terminals())
+                    .map(|n| n.id.clone()).collect::<Vec<_>>();
+                for pane in panes { self.remember_pane_slot(&pane, None); }
                 let (addrs, _) = self.model.remove_tab(&id);
                 self.close_terminals(addrs, window, cx);
             }
@@ -3341,6 +3399,7 @@ impl AppWindow {
                     return self.dispatch("tab.close", &json!({ "id": id }), person, window, cx);
                 }
                 let addr = self.model.address_of(&pane);
+                self.remember_pane_slot(&pane, None);
                 self.model.remove_pane(&pane);
                 self.close_terminals(addr.into_iter().collect(), window, cx);
             }
@@ -5636,6 +5695,10 @@ fn adoptable(record: &Value, space: &str, tab: Option<&str>, machine: Option<&st
         && labeled_tab == tab.map(|t| crate::mirror::local(t, machine))
 }
 
+fn spider_session(record: &Value) -> Option<&str> {
+    record.pointer("/labels/spider.session").and_then(Value::as_str).filter(|label| !label.is_empty())
+}
+
 fn program_of(report: &Value, argv: Option<&Value>) -> Value {
     let app = report.get("app").and_then(Value::as_str);
     let argv: Vec<String> = argv.and_then(Value::as_array).into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned)).collect();
@@ -6860,6 +6923,27 @@ mod tests {
         assert!(fresh.upgrade().is_none(), "its own source edit allows another recovery: {state}");
         view.update(cx, |this, _| {
             assert_eq!(this.copies.values().filter(|c| c.error.is_some()).count(), 1);
+        });
+    }
+
+    #[test]
+    fn pane_slot_fallback_keeps_the_existing_pane() {
+        in_own_process("pane_slot_adopt_fallback");
+    }
+
+    #[gpui::test]
+    fn pane_slot_adopt_fallback(cx: &mut gpui::TestAppContext) {
+        if !running_alone("pane_slot_adopt_fallback") { return; }
+        let (view, cx) = open_window(cx, "unused", "", serde_json::json!({"id":"root", "type":"row", "children":[]}));
+        view.update(cx, |this, _| {
+            this.model.add_space("s1", "Build", "/project", super::Tab::new("tab", "Agents", "p1", "t1"));
+            this.pane_sessions.insert("t1".into(), "writer".into());
+            this.live.insert("t1".into(), serde_json::json!({"state":"live"}));
+            this.adopt("t2", "s1", Some("tab"), Some("writer"));
+            this.adopt("t3", "s1", Some("tab"), Some("another-session"));
+            let root = &this.model.tab("tab").unwrap().root;
+            assert_eq!(root.terminals().into_iter().filter_map(|n| n.terminal()).collect::<Vec<_>>(), ["t1", "t2", "t3"]);
+            assert_eq!(this.model.address_of("p1").as_deref(), Some("t1"));
         });
     }
 
