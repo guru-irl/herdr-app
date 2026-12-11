@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 const MAX_AGE_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+const CLOSE_GAP_MS: u64 = 10 * 60 * 1000;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -48,6 +49,10 @@ struct Split {
 
 fn machine(address: &str) -> Option<&str> {
     address.split_once('/').map(|(machine, _)| machine)
+}
+
+fn matches_placement(space: &str, tab: &str, wanted: (&str, Option<&str>)) -> bool {
+    space == wanted.0 && wanted.1.is_none_or(|id| id == tab)
 }
 
 impl PaneSlots {
@@ -135,6 +140,7 @@ impl PaneSlots {
         model: &mut Model,
         address: &str,
         session: &str,
+        wanted: (&str, Option<&str>),
         now: u64,
         old_is_gone: impl Fn(&str) -> bool,
     ) -> bool {
@@ -144,7 +150,7 @@ impl PaneSlots {
             .spaces
             .iter()
             .filter(|s| s.machine.as_deref() == on)
-            .flat_map(|s| &s.tabs)
+            .flat_map(|s| s.tabs.iter().filter(|t| matches_placement(&s.id, &t.id, wanted)))
             .flat_map(|t| t.root.terminals())
             .filter(|n| {
                 n.terminal()
@@ -157,7 +163,14 @@ impl PaneSlots {
         let slot = self
             .0
             .get_mut(on.unwrap_or(""))
-            .and_then(|slots| slots.remove(session));
+            .and_then(|slots| {
+                let slot = slots.get(session)?;
+                if matches_placement(&slot.location.space, &slot.location.tab, wanted) {
+                    slots.remove(session)
+                } else {
+                    None
+                }
+            });
         self.0.retain(|_, slots| !slots.is_empty());
         if let Some(pane) = matched {
             let tab = model.tab_of(&pane).unwrap().id.clone();
@@ -302,6 +315,8 @@ pub(crate) struct TabSnapshots(BTreeMap<String, TabSnapshot>);
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct TabSnapshot {
     since: u64,
+    #[serde(default)]
+    last_close: Option<u64>,
     location: Location,
     machine: Option<String>,
     template: Node,
@@ -318,6 +333,12 @@ enum ExpectedTab {
     // Removing a machine from the inventory hides the whole document. When
     // it returns, either the unchanged tab or no tab is safe to restore.
     Unloaded(Box<Node>),
+}
+
+impl TabSnapshot {
+    fn gap_elapsed(&self, now: u64) -> bool {
+        now.saturating_sub(self.last_close.unwrap_or(self.since)) >= CLOSE_GAP_MS
+    }
 }
 
 impl TabSnapshots {
@@ -384,37 +405,44 @@ impl TabSnapshots {
         if machine(tab.root.find(pane)?.terminal()?) != on {
             return None;
         }
-        if !self.0.contains_key(&tab.id) {
-            let mut sessions = BTreeMap::new();
-            let mut labels = std::collections::BTreeSet::new();
-            for leaf in tab.root.terminals() {
-                let label = if leaf.id == pane {
-                    Some(session)
-                } else {
-                    leaf.terminal()
-                        .filter(|a| machine(a) == on)
-                        .and_then(&session_at)
-                };
-                if let Some(label) = label {
-                    if !labels.insert(label) {
-                        return None; // A session label must identify one saved leaf.
-                    }
-                    sessions.insert(leaf.id.clone(), label.to_owned());
-                }
+        if let Some(snapshot) = self.0.get_mut(&tab.id) {
+            if !snapshot.gap_elapsed(now) {
+                snapshot.last_close = Some(now);
+                return Some(tab.id.clone());
             }
-            let template = layout_copy(&tab.root, true);
-            self.0.insert(
-                tab.id.clone(),
-                TabSnapshot {
-                    since: now,
-                    location,
-                    machine: space.machine.clone(),
-                    template,
-                    sessions,
-                    expected: expected_tab(Some(tab)),
-                },
-            );
+            // A new outage starts from the layout the person was just using.
+            self.0.remove(&tab.id);
         }
+        let mut sessions = BTreeMap::new();
+        let mut labels = std::collections::BTreeSet::new();
+        for leaf in tab.root.terminals() {
+            let label = if leaf.id == pane {
+                Some(session)
+            } else {
+                leaf.terminal()
+                    .filter(|a| machine(a) == on)
+                    .and_then(&session_at)
+            };
+            if let Some(label) = label {
+                if !labels.insert(label) {
+                    return None; // A session label must identify one saved leaf.
+                }
+                sessions.insert(leaf.id.clone(), label.to_owned());
+            }
+        }
+        let template = layout_copy(&tab.root, true);
+        self.0.insert(
+            tab.id.clone(),
+            TabSnapshot {
+                since: now,
+                last_close: Some(now),
+                location,
+                machine: space.machine.clone(),
+                template,
+                sessions,
+                expected: expected_tab(Some(tab)),
+            },
+        );
         Some(tab.id.clone())
     }
 
@@ -440,13 +468,16 @@ impl TabSnapshots {
         model: &mut Model,
         address: &str,
         session: &str,
+        wanted: (&str, Option<&str>),
+        now: u64,
         live: impl Fn(&str) -> bool,
     ) -> bool {
         let on = machine(address);
         let mut candidates = self
             .0
             .iter()
-            .filter(|(_, s)| s.machine.as_deref() == on)
+            .filter(|(_, s)| s.machine.as_deref() == on
+                && matches_placement(&s.location.space, &s.location.tab, wanted))
             .flat_map(|(tab, s)| {
                 s.sessions
                     .iter()
@@ -460,12 +491,16 @@ impl TabSnapshots {
             return false;
         }
         let current = model.tab(id).map(|tab| &tab.root);
-        if current
-            .and_then(|root| root.find(pane))
-            .and_then(Node::terminal)
-            .is_some_and(&live)
-        {
+        let displaced = current.and_then(|root| root.find(pane)).and_then(Node::terminal);
+        if displaced.is_some_and(&live) {
             return false; // Do not replace a live duplicate.
+        }
+        if displaced.is_some() && snapshot.gap_elapsed(now) {
+            // A replacement can arrive before this outage's first close reply.
+            // Keep the current proportions and let the in-place path swap it.
+            let id = id.clone();
+            self.forget_tab(&id);
+            return false;
         }
         let mut root = snapshot.template.clone();
         if !keep_present(&mut root, current, pane, address, &live) {
@@ -660,7 +695,7 @@ mod tests {
         slots.remember(&model, "box/p1", "writer", 10);
         model.remove_pane("box/p1");
         assert_eq!(visible(&model).len(), 1);
-        assert!(slots.adopt(&mut model, "box/t3", "writer", 11, |_| false));
+        assert!(slots.adopt(&mut model, "box/t3", "writer", ("box/s1", Some("box/tab")), 11, |_| false));
         assert_eq!(
             visible(&model),
             vec![
@@ -668,6 +703,40 @@ mod tests {
                 ("box/p2", "box/t2", Some(Size::Weight { weight: 0.7 }))
             ]
         );
+    }
+
+    #[test]
+    fn pane_slot_quiet_gap_starts_a_new_snapshot_at_ten_minutes() {
+        for (gap, new_burst) in [(599_999, false), (600_000, true)] {
+            let mut model = split();
+            assert!(model.split("box/p2", Axis::Row, "box/p3", "box/t3"));
+            let root = &mut model.tab_mut("box/tab").unwrap().root;
+            for (id, weight) in [("box/p1", 0.2), ("box/p2", 0.3), ("box/p3", 0.5)] {
+                root.find_mut(id).unwrap().size = Some(Size::Weight { weight });
+            }
+            let session_at = |address: &str| match address {
+                "box/t1" => Some("one"), "box/t2" => Some("two"), "box/t3" => Some("three"), _ => None,
+            };
+            let close = |tabs: &mut TabSnapshots, model: &mut Model, pane, session, at| {
+                assert!(tabs.remember(model, pane, session, session_at, at).is_some());
+                model.remove_pane(pane);
+                tabs.note_projection(model, "box/tab");
+            };
+            let mut tabs = TabSnapshots::default();
+            close(&mut tabs, &mut model, "box/p1", "one", 10);
+            let saved = serde_json::to_string(&tabs).unwrap();
+            let mut tabs: TabSnapshots = serde_json::from_str(&saved).unwrap();
+            close(&mut tabs, &mut model, "box/p2", "two", 10 + gap);
+            close(&mut tabs, &mut model, "box/p3", "three", 11 + gap);
+            let live = |address: &str| address.starts_with("box/new");
+            assert!(tabs.adopt(&mut model, "box/new3", "three", ("box/s1", Some("box/tab")), 11 + gap, live));
+            assert!(tabs.adopt(&mut model, "box/new2", "two", ("box/s1", Some("box/tab")), 11 + gap, live));
+            let weights = if new_burst { [0.5, 0.5] } else { [0.3 / 0.8, 0.5 / 0.8] };
+            assert_eq!(visible(&model), vec![
+                ("box/p2", "box/new2", Some(Size::Weight { weight: weights[0] })),
+                ("box/p3", "box/new3", Some(Size::Weight { weight: weights[1] })),
+            ], "close gap {gap} ms");
+        }
     }
 
     #[test]
@@ -684,13 +753,13 @@ mod tests {
 
         let mut before: TabSnapshots = serde_json::from_str(&saved).unwrap();
         before.reconcile(&model, 10 + MAX_AGE_MS - 1, |_| true);
-        assert!(before.adopt(&mut model, "box/new1", "writer", |_| true));
+        assert!(before.adopt(&mut model, "box/new1", "writer", ("box/s1", Some("box/tab")), 10 + MAX_AGE_MS - 1, |_| true));
         assert_eq!(model.address_of("box/p1").as_deref(), Some("box/new1"));
         model.remove_pane("box/p1");
 
         let mut expired: TabSnapshots = serde_json::from_str(&saved).unwrap();
         expired.reconcile(&model, 10 + MAX_AGE_MS, |_| true);
-        assert!(!expired.adopt(&mut model, "box/new2", "reviewer", |_| true));
+        assert!(!expired.adopt(&mut model, "box/new2", "reviewer", ("box/s1", Some("box/tab")), 10 + MAX_AGE_MS, |_| true));
         assert!(model.tab("box/tab").is_none());
     }
 
@@ -698,7 +767,7 @@ mod tests {
     fn pane_slot_adoption_first_preserves_order_and_weights() {
         let mut model = split();
         assert!(
-            PaneSlots::default().adopt(&mut model, "box/t3", "writer", 11, |old| old == "box/t1")
+            PaneSlots::default().adopt(&mut model, "box/t3", "writer", ("box/s1", Some("box/tab")), 11, |old| old == "box/t1")
         );
         assert!(model.pane_of("box/t1").is_none());
         assert_eq!(
@@ -726,7 +795,7 @@ mod tests {
         assert!(model.spaces.is_empty());
         let mut reloaded: PaneSlots =
             serde_json::from_str(&serde_json::to_string(&slots).unwrap()).unwrap();
-        assert!(reloaded.adopt(&mut model, "box/t3", "writer", 11, |_| false));
+        assert!(reloaded.adopt(&mut model, "box/t3", "writer", ("box/s1", Some("box/tab")), 11, |_| false));
         assert_eq!(model.space("box/s1").unwrap().name, "Build");
         assert_eq!(model.tab("box/tab").unwrap().name, "Agents");
         assert_eq!(model.address_of("box/p1").as_deref(), Some("box/t3"));
@@ -738,12 +807,13 @@ mod tests {
         let mut slots = PaneSlots::default();
         slots.remember(&model, "box/p1", "writer", 10);
         model.remove_pane("box/p1");
-        assert!(!slots.adopt(&mut model, "other/t3", "writer", 11, |_| false));
-        assert!(!slots.adopt(&mut model, "box/t3", "reviewer", 11, |_| false));
+        assert!(!slots.adopt(&mut model, "other/t3", "writer", ("other/s1", Some("other/tab")), 11, |_| false));
+        assert!(!slots.adopt(&mut model, "box/t3", "reviewer", ("box/s1", Some("box/tab")), 11, |_| false));
         assert!(!slots.adopt(
             &mut model,
             "box/t3",
             "writer",
+            ("box/s1", Some("box/tab")),
             10 + 7 * 24 * 60 * 60 * 1000,
             |_| false
         ));
@@ -753,7 +823,7 @@ mod tests {
     #[test]
     fn pane_slot_does_not_replace_a_live_duplicate() {
         let mut model = split();
-        assert!(!PaneSlots::default().adopt(&mut model, "box/t3", "writer", 11, |_| false));
+        assert!(!PaneSlots::default().adopt(&mut model, "box/t3", "writer", ("box/s1", Some("box/tab")), 11, |_| false));
         assert_eq!(model.address_of("box/p1").as_deref(), Some("box/t1"));
     }
 }
