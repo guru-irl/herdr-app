@@ -414,7 +414,8 @@ mod tests {
     #[test]
     fn connection_wait_observes_a_client_and_bounds_a_missing_client() {
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let path = PathBuf::from(format!("/tmp/herdr-connect-{stamp}"));
+        // Keep the socket name short for macOS's sockaddr_un path limit.
+        let path = crate::test_tmp().join(format!("herdr-connect-{stamp:x}"));
         let listener = UnixListener::bind(&path).unwrap();
         let start = Instant::now();
         let error = wait_for_connection(&listener, start + Duration::from_millis(30)).unwrap_err();
