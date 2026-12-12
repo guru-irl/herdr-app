@@ -37,7 +37,7 @@ function tile(t, p) {
     .flex_none()
     .w(26)
     .h(26)
-    .rounded(7)
+    .rounded(0)
     .border_1()
     .border_color("#ffffff14")
     .bg(g?.tile ?? C.chip)
@@ -48,7 +48,7 @@ function tile(t, p) {
       el.child(g.tint ? svg(g.icon).size(15).text_color(g.color ?? C.text) : image(g.icon).w(15).h(15)),
     )
     .when(Boolean(dot), (el) =>
-      el.child(div().absolute().top(-4).right(-4).w(11).h(11).rounded_full().border_2().border_color(C.tray).bg(dot)),
+      el.child(div().absolute().top(-4).right(-4).w(11).h(11).rounded(0).border_2().border_color(C.tray).bg(dot)),
     );
 }
 
@@ -65,7 +65,7 @@ function windowButton(id, icon, command) {
       .flex_none()
       .w(24)
       .h(24)
-      .rounded_full()
+      .rounded(0)
       .flex()
       .items_center()
       .justify_center()
@@ -83,7 +83,7 @@ function iconButton(id, icon, onClick) {
     .id(id)
     .flex_none()
     .p(7)
-    .rounded(8)
+    .rounded(0)
     .text_color(C.dim)
     .cursor_pointer()
     .hover((s) => s.bg(C.chip).text_color(C.text))
@@ -112,7 +112,7 @@ export default class TerminalsBar extends View {
         .pr(12)
         .gap(9)
         .items_center()
-        .rounded(13)
+        .rounded(0)
         .border_1()
         .cursor_pointer()
         .text_size(13)
@@ -148,7 +148,7 @@ export default class TerminalsBar extends View {
           .pr(12)
           .gap(8)
           .items_center()
-          .rounded_full()
+          .rounded(0)
           .bg(C.chip)
           .cursor_pointer()
           .text_size(13)
@@ -165,7 +165,7 @@ export default class TerminalsBar extends View {
           .h(36)
           .p(3)
           .gap(3)
-          .rounded(16)
+          .rounded(0)
           .bg(C.tray)
           .children(space.tabs.map(tab)),
       )

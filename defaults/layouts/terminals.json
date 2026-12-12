@@ -39,7 +39,7 @@
           "background": "#17191c",
           "border": { "width": 1, "color": "#24272b" },
           "focus": { "width": 1, "color": "#33363b" },
-          "radius": 12,
+          "radius": 0,
           "gap": 8,
           "lone": true
         }

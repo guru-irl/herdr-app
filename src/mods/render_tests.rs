@@ -1504,8 +1504,8 @@ fn update_dots_stay_quiet_during_an_automatic_download(cx: &mut TestAppContext) 
         }
         for (entry, props, marker) in [
             ("frame/settings", json!({"section":"updates"}), ".w[Number(7.0)] .h[Number(7.0)]"),
-            ("mods/sheet-side", json!({"part":"foot"}), ".size[Number(5.0)] .rounded_full"),
-            ("mods/workspace-chrome", json!({"footer":true}), ".size[Number(6.0)] .rounded_full"),
+            ("mods/sheet-side", json!({"part":"foot"}), ".size[Number(5.0)] .rounded[Number(0.0)]"),
+            ("mods/workspace-chrome", json!({"footer":true}), ".size[Number(6.0)] .rounded[Number(0.0)]"),
         ] {
             let tree = describe(cx, &staged, entry, true, props, u.clone(), None).unwrap();
             assert_eq!(tree.contains(marker), dot, "{entry}/{mode}/{app}/{ready}: {tree}");

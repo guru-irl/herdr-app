@@ -65,7 +65,7 @@ impl AppWindow {
                 this.pane_press(&pane, ev.position, cx);
                 cx.stop_propagation();
             }))
-            .children((0..2).map(|_| div().flex().gap(settings::z(3.)).children((0..3).map(|_| div().size(settings::z(2.)).rounded_full()
+            .children((0..2).map(|_| div().flex().gap(settings::z(3.)).children((0..3).map(|_| div().size(settings::z(2.)).rounded(px(0.0))
                 .bg(if dragging { c("foreground") } else { c("dim") })
                 .group_hover("pane-grip", |s| s.bg(c("foreground")))))))
             .into_any_element())

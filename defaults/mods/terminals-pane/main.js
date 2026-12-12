@@ -20,7 +20,7 @@ export default class TerminalsPane extends View {
     return div()
       .id(id)
       .p(4)
-      .rounded(5)
+      .rounded(0)
       .text_color("#5d6168")
       .cursor_pointer()
       .hover((s) => s.bg("#ffffff0d").text_color("#d6d8db"))

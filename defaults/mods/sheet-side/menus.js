@@ -162,7 +162,7 @@ export class SidebarMenu {
       })
       .children(menu.flatMap((item, i) => {
         const color = item.label === "Color";
-        const row = h_flex().id(`menu-item-${i}`).h(31).px(8).gap(9).rounded(7).items_center().flex_none()
+        const row = h_flex().id(`menu-item-${i}`).h(31).px(8).gap(9).rounded(0).items_center().flex_none()
           .text_color(t.foreground).when(i === this.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
           .on_click((_e, cx) => {
             this.at = i;
@@ -177,11 +177,11 @@ export class SidebarMenu {
         if (item.separated) return [v_flex().flex_none().child(div().mx(7).my(4).h(1).bg(t.border)).child(row)];
         if (!color || !this.colors) return [row];
         return [row, h_flex().h(33).px(6).gap(3).items_center().children(PALETTE.map(([token, name], j) =>
-          h_flex().id(`swatch-${token}`).size(28).items_center().justify_center().rounded(5)
+          h_flex().id(`swatch-${token}`).size(28).items_center().justify_center().rounded(0)
             .tooltip(name).cursor_pointer().hover(s => s.bg(t.hover))
             .when(j === this.colorAt, el => el.bg(t.selected))
             .on_click(() => this.chooseColor(token))
-            .child(h_flex().size(16).items_center().justify_center().rounded(4).bg(markFill(t, token))
+            .child(h_flex().size(16).items_center().justify_center().rounded(0).bg(markFill(t, token))
               .when(token === selected, el => el.child(icon("check", 11).text_color(t.chrome))))))];
       }));
   }

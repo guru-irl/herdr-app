@@ -197,7 +197,7 @@ export default class Solitaire {
         else this.pick = this.pick && JSON.stringify(this.pick) === JSON.stringify(from) ? null : from;
         this.press = this.drag = null; cx.notify();
       });
-    const spot = (x, y) => div().absolute().left(u(x)).top(u(y)).w(u(CW)).h(u(CH)).border(u(1)).border_color("#004000").rounded(u(3));
+    const spot = (x, y) => div().absolute().left(u(x)).top(u(y)).w(u(CW)).h(u(CH)).border(u(1)).border_color("#004000").rounded(0);
     table.child(spot(12, 10).id("sol-stock").when(this.g.stock.length > 0, el => el.child(this.card(u, 0, false))).when(!this.g.stock.length, el => el.flex().items_center().justify_center().text_size(u(32)).text_color("#004000").child("↻")).on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.stock(cx); }));
     const add = (loc, c, x, y, up = true) => {
       if (this.drag && this.press && this.press.loc.type === loc.type && this.press.loc.i === loc.i && loc.n >= this.press.loc.n) return;

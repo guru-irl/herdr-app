@@ -251,7 +251,7 @@ fn button(id: &'static str, label: &'static str, primary: bool) -> Stateful<Div>
         .px(px(18.0))
         .flex()
         .items_center()
-        .rounded(px(9.0))
+        .rounded(px(0.0))
         .cursor_pointer()
         .text_size(px(14.0))
         .font_weight(FontWeight::SEMIBOLD)

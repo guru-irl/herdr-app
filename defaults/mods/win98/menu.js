@@ -147,7 +147,7 @@ export default class Menu {
           .items_center()
           .justify_center()
           .when(Boolean(it.checked), (el) => el.child(svg(`${ASSETS}/icons/check.svg`).w(u(7)).h(u(7)).text_color(fg)))
-          .when(Boolean(it.radio), (el) => el.child(div().w(u(6)).h(u(6)).rounded(u(3)).bg(fg)))
+          .when(Boolean(it.radio), (el) => el.child(div().w(u(6)).h(u(6)).rounded(0).bg(fg)))
           .when(Boolean(it.icon) && !it.checked && !it.radio, (el) => el.child(icon(u, it.icon, 16)))
           .when(Boolean(it.img) && !it.icon, (el) => el.child(image(it.img).w(u(16)).h(u(16))));
     return h_flex()

@@ -99,7 +99,7 @@ export default class Clippy {
       .bg(C.tip)
       .border(u(1))
       .border_color(C.text)
-      .rounded(u(8))
+      .rounded(0)
       .child(
         v_flex().children(
           String(text)
@@ -122,7 +122,7 @@ export default class Clippy {
                     fn();
                     cx.notify();
                   })
-                  .child(div().w(u(7)).h(u(7)).rounded(u(4)).bg(C.navy))
+                  .child(div().w(u(7)).h(u(7)).rounded(0).bg(C.navy))
                   .child(div().text_color(C.navy).underline().child(t)),
               ),
             ),

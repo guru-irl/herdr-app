@@ -55,7 +55,7 @@ export default class Peek extends View {
       .id(id)
       .px(8)
       .py(2)
-      .rounded(5)
+      .rounded(0)
       .text_color(t.muted)
       .cursor_pointer()
       .hover((s) => s.bg(t.hover).text_color(t.foreground))

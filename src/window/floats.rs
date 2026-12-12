@@ -132,7 +132,7 @@ impl AppWindow {
         let slot = slot(&f.id);
         let content = match (&f.content, self.copies.get(&slot), self.terms.get(&slot)) {
             (Content::Terminal { .. }, _, Some(t)) => {
-                div().w(settings::z(560.0)).h(settings::z(320.0)).rounded(settings::z(10.0)).overflow_hidden().child(super::shown_terminal(&t.view, cx)).into_any_element()
+                div().w(settings::z(560.0)).h(settings::z(320.0)).rounded(px(0.0)).overflow_hidden().child(super::shown_terminal(&t.view, cx)).into_any_element()
             }
             (_, Some(Copy { root: Some(root), inst, .. }), _) => {
                 div().key_context(super::key_context("Mod", "mod", &inst.name)).child(root.clone()).into_any_element()
@@ -140,7 +140,7 @@ impl AppWindow {
             (_, Some(Copy { error: Some(e), inst, .. }), _) => div()
                 .max_w(settings::z(360.0))
                 .p_2()
-                .rounded(settings::z(8.0))
+                .rounded(px(0.0))
                 .bg(c("popover"))
                 .text_xs()
                 .text_color(c("blocked"))
@@ -200,7 +200,7 @@ impl AppWindow {
                     .bg(c("popover"))
                     .border_1()
                     .border_color(c(if drag.is_some() { "accent" } else { "border" }))
-                    .rounded(settings::z(12.0))
+                    .rounded(px(0.0))
                     .shadow_lg()
             })
             .when_some(cut.zip(natural), |b, (c, n)| {
