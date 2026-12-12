@@ -349,11 +349,9 @@ impl Model {
 
     /// Places a live terminal that has no pane yet in tab `ctx`, after the tab's last pane. What is
     /// shown, focused and zoomed stays as it was. False when the tab is gone or has no pane.
-    pub fn adopt_pane(&mut self, ctx: &str, new_pane: &str, address: &str) -> bool {
-        let Some(target) = self.tab(ctx).and_then(|c| c.root.panes().last().map(|p| p.id.clone())) else { return false };
-        let machine = self.space_of(&target).and_then(|s| s.machine.clone());
-        let container = self.fresh_id_on("s", machine.as_deref());
-        let Some(c) = self.tab_of_mut(&target) else { return false };
+    pub fn adopt_pane(&mut self, ctx: &str, new_pane: &str, address: &str, container: String) -> bool {
+        let Some(c) = self.tab_mut(ctx) else { return false };
+        let Some(target) = c.root.panes().last().map(|p| p.id.clone()) else { return false };
         let placed = c.root.append_beside(&target, Axis::Row, pane(new_pane, address), container);
         // Panes an older app squeezed to nothing come back with the new one.
         c.root.heal_squeezed();
@@ -1217,12 +1215,12 @@ mod tests {
         // A closed agent pane is relaunched and adopted again. Doing that over and over once left two panes
         // 0.007% wide: under a pixel, and too small for the divider to be dragged.
         let mut m = model_with_one();
-        assert!(m.adopt_pane("c1", "x2", "t2"));
-        assert!(m.adopt_pane("c1", "x3", "t3"));
+        assert!(m.adopt_pane("c1", "x2", "t2", "adopted-split-2".into()));
+        assert!(m.adopt_pane("c1", "x3", "t3", "adopted-split-3".into()));
         for n in 4..60 {
             let first = m.tab("c1").unwrap().root.panes()[0].id.clone();
             m.remove_pane(&first);
-            assert!(m.adopt_pane("c1", &format!("x{n}"), &format!("t{n}")));
+            assert!(m.adopt_pane("c1", &format!("x{n}"), &format!("t{n}"), format!("adopted-split-{n}")));
             let shares = row_shares(&m, "c1");
             assert_eq!(shares.len(), 3, "one closed, one adopted: still three panes");
             let least = shares.iter().copied().fold(1.0, f64::min);
@@ -1233,9 +1231,9 @@ mod tests {
     #[test]
     fn adopting_into_a_balanced_row_halves_the_last_pane() {
         let mut m = model_with_one();
-        assert!(m.adopt_pane("c1", "x2", "t2"));
+        assert!(m.adopt_pane("c1", "x2", "t2", "adopted-split-2".into()));
         assert_eq!(row_shares(&m, "c1"), [0.5, 0.5]);
-        assert!(m.adopt_pane("c1", "x3", "t3"));
+        assert!(m.adopt_pane("c1", "x3", "t3", "adopted-split-3".into()));
         assert_eq!(row_shares(&m, "c1"), [0.5, 0.25, 0.25]);
         let order: Vec<String> = m.tab("c1").unwrap().root.panes().iter().map(|p| p.id.clone()).collect();
         assert_eq!(order, ["x1", "x2", "x3"], "the new pane goes last");
@@ -1247,7 +1245,7 @@ mod tests {
         m.split("x1", Axis::Row, "x2", "t2");
         assert!(m.focus_pane("x1"));
         assert!(m.toggle_zoom("x1"));
-        assert!(m.adopt_pane("c1", "x3", "t3"));
+        assert!(m.adopt_pane("c1", "x3", "t3", "adopted-split-3".into()));
         let tab = m.tab("c1").unwrap();
         assert_eq!(tab.focused.as_deref(), Some("x1"));
         assert_eq!(tab.zoomed.as_deref(), Some("x1"));
@@ -1257,7 +1255,7 @@ mod tests {
     #[test]
     fn adopting_needs_a_tab_that_has_a_pane() {
         let mut m = model_with_one();
-        assert!(!m.adopt_pane("nope", "x2", "t2"));
+        assert!(!m.adopt_pane("nope", "x2", "t2", "adopted-split-2".into()));
         assert_eq!(m.tab("c1").unwrap().root.panes().len(), 1);
     }
 }
