@@ -5169,7 +5169,7 @@ mod tests {
                 div().size_full().bg(rgb(0x18181a).opacity(179. / 255.)).child(
                     div().size_full().bg(rgb(0x161618).opacity(0.2)).child(
                         canvas(|_, _, _| {}, move |bounds, _, window, cx| {
-                            paint_grid(bounds, &grid, false, window, cx);
+                            paint_grid(bounds, &grid, false, None, window, cx);
                         }).size_full(),
                     ),
                 )
@@ -5182,7 +5182,7 @@ mod tests {
         // Sample only solid fills and block sprites. No native window or text rasterizer is needed.
         #[cfg(target_os = "macos")]
         let renderer = || Ok(Some(Box::new(
-            gpui_macos::metal_renderer::MetalHeadlessRenderer::new().with_transparency(),
+            gpui_macos::metal_renderer::MetalHeadlessRenderer::new()?.with_transparency(),
         ) as Box<dyn PlatformHeadlessRenderer>));
         #[cfg(target_os = "linux")]
         let renderer = gpui_platform::current_headless_renderer;
