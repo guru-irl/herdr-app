@@ -70,11 +70,12 @@ export function playSound(sound: string): null;
  * With no space shown, a new space is shown even with focus: false.
  * Panes: pane.split {direction: "right" | "down", pane?}, pane.close {pane?}, pane.zoom {pane?}, pane.rename {pane?, name},
  *   pane.resize {direction, pane?, px?},
- *   pane.focus {pane | terminal}, pane.go {direction}, pane.swap {pane?, direction | target}.
+ *   pane.focus {pane | terminal}, pane.go {direction}, pane.swap {pane?, direction | target}, pane.toggle_split {pane?}.
  *   Pane menus get target { pane, terminal }.
  * Terminals: terminal.open {argv?, folder?, place?: "tab" | "right" | "down"}, terminal.kill {terminal},
  *   terminal.keep {terminal, place?} (a running one without a pane, e.g. a sub-agent, gets one),
  *   terminal.park {terminal} (its pane goes, it keeps running; the menu's "Send back"),
+ *   terminal.close_policy {terminal, policy: "park" | "kill"} (park: closing its pane, tab or space parks it instead of ending it; label herdr.close=park),
  *   terminal.peek {terminal} (peek over the tab, with keep-as-tab and close),
  *   terminal.show {terminal?, pane?} (shown in the pane for now, in place of its own), terminal.copy, terminal.paste,
  *   terminal.send_key {keys: string, terminal?} (one key in keys.json syntax, default: focused terminal, encoded in its current keyboard mode).
@@ -224,10 +225,18 @@ export interface PaneScroll {
 export interface PaneInfo {
   pane: string;
   /** null for a mod pane (`pane.split {mod}`): then `mod` names it, and only
-   *  pane, mod, tab, title, name, focused and zoomed are set. */
+   *  pane, mod, tab, title, name, focused, zoomed, movable, and rect are set. */
   terminal: string | null;
   mod?: string;
   tab: string;
+  /** The terminal shown in this pane for now (`terminal.show`), in place of its own, or null.
+   *  `terminal` stays the pane's own terminal. Not set for mod panes. */
+  shown?: string | null;
+  /** The pane's split slot as fractions of the tab's pane area, from 0 to 1.
+   *  Uses split weights, not window pixels or chrome. Pixel sizes count as unset weights.
+   *  Includes inactive tabs and uses the unzoomed layout. Null without a split slot.
+   *  A divider drag publishes updated rectangles on release, not on mouse movement. */
+  rect: { left: number; top: number; width: number; height: number } | null;
   /** The terminal's title (what the program set), or the mod's name. */
   title: string;
   /** The name someone gave it (`pane.rename`), or null. */
