@@ -837,9 +837,6 @@ pub fn publish_pane_program_background(pane: &str, color: Option<crate::vt::Rgb>
 }
 
 pub fn publish_panes(records: Value, tab_spaces: HashMap<String, String>) -> bool {
-    PANE_VIEWS.with_borrow_mut(|views| views.retain(|pane, _| {
-        records.as_array().into_iter().flatten().any(|p| p["pane"].as_str() == Some(pane.strip_suffix("#swap").unwrap_or(pane)))
-    }));
     let panes = PaneSnapshot { records, tab_spaces };
     publish("panes", |s| (std::mem::replace(&mut s.panes, panes.clone()), panes))
 }
