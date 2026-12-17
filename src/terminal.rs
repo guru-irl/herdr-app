@@ -2929,7 +2929,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
         }
     };
     paint_images(ImageLayer::BelowBackground, window);
-    if let Some(padding_base) = padding {
+    if let Some(padding_base) = padding && settings.terminal_opacity == 1.0 {
         // Match the base quad at the pane edges and the cell quads at the grid edges.
         let snap_outer = |v: Pixels| {
             let device = f32::from(v) * scale;
@@ -5143,6 +5143,103 @@ mod tests {
             assert_eq!(selected.get_pixel(x as u32, y as u32).0, [255, 255, 0, 255], "selection stays opaque");
         }).unwrap();
         crate::settings::set((*original).clone());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn transparent_terminal_keeps_program_backgrounds_inside_the_grid() {
+        use super::*;
+
+        struct EdgePane(Rc<RefCell<Grid>>);
+        impl Render for EdgePane {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let prepaint = self.0.clone();
+                let paint = self.0.clone();
+                div().size_full().bg(rgb(0x0000ff)).child(canvas(
+                    move |_, _, _| prepaint.borrow_mut().frame_for_padding(),
+                    move |bounds, frame, window, cx| paint_grid(bounds, &paint, false, frame, window, cx),
+                ).size_full())
+            }
+        }
+
+        let original = crate::settings::get();
+        let set_look = |opacity: f32| {
+            let look = serde_json::from_value(serde_json::json!({
+                "colors": { "background": "#000000" },
+                "terminal_padding": [10, 6],
+                "terminal_opacity": opacity,
+                "cell_background_opacity": 0.6,
+            })).unwrap();
+            crate::settings::set(crate::settings::Settings::compose(&crate::settings::Person::default(), &look, true));
+        };
+        set_look(1.0);
+        #[cfg(target_os = "macos")]
+        let renderer = || Ok(Some(Box::new(
+            gpui_macos::metal_renderer::MetalHeadlessRenderer::new()?.with_transparency(),
+        ) as Box<dyn PlatformHeadlessRenderer>));
+        #[cfg(target_os = "linux")]
+        let renderer = gpui_platform::current_headless_renderer;
+        let mut cx = HeadlessAppContext::with_platform(Arc::new(NoopTextSystem::new()), Arc::new(()), renderer);
+        let window = cx.open_window(size(px(180.), px(144.)), |window, cx| {
+            let view = cx.new(|cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (20, 8), cx));
+            let grid = view.read(cx).grid.clone();
+            {
+                let mut grid = grid.borrow_mut();
+                grid.fit(20, 8, size(px(8.), px(16.)), window.scale_factor());
+                grid.padding = Some(ProgramPadding::default());
+                grid.vt.write(b"\x1b[?1049h\x1b[?25l");
+                for row in 1..=8 {
+                    let color = if row == 8 { "0;255;0" } else { "255;0;0" };
+                    grid.vt.write(format!("\x1b[{row};1H\x1b[48;2;{color}m                    ").as_bytes());
+                }
+            }
+            cx.new(|_| EdgePane(grid))
+        }).unwrap();
+        let mismatches = cx.update_window(window.into(), |view, window, cx| {
+            let view = view.downcast::<EdgePane>().unwrap();
+            let mut mismatches = Vec::new();
+            for (opacity, margin, base_cell, footer_cell) in [
+                (1.0, [0, 0, 0, 255], [153, 0, 0, 255], [0, 153, 0, 255]),
+                (0.0, [0, 0, 255, 255], [153, 0, 102, 255], [0, 153, 102, 255]),
+                (0.4, [0, 0, 153, 255], [153, 0, 61, 255], [0, 153, 61, 255]),
+                (0.999, [0, 0, 0, 255], [153, 0, 0, 255], [0, 153, 0, 255]),
+            ] {
+                set_look(opacity);
+                let _ = window.draw(cx);
+                let image = window.render_to_image().unwrap();
+                let grid = view.read(cx).0.borrow();
+                let scale = window.scale_factor();
+                let x = f32::from(grid.origin.x);
+                let y = f32::from(grid.origin.y);
+                let right = x + 20. * f32::from(grid.cell.width);
+                let bottom = y + 8. * f32::from(grid.cell.height);
+                let base_y = y + 2.5 * f32::from(grid.cell.height);
+                let footer_y = y + 7.5 * f32::from(grid.cell.height);
+                let mid_x = x + 10.5 * f32::from(grid.cell.width);
+                let opaque_base = [255, 0, 0, 255];
+                let opaque_footer = [0, 255, 0, 255];
+                let samples = [
+                    (mid_x, y - 3., if opacity == 1.0 { opaque_base } else { margin }, "top"),
+                    (mid_x, bottom + 3., if opacity == 1.0 { opaque_footer } else { margin }, "bottom"),
+                    (x - 3., base_y, if opacity == 1.0 { opaque_base } else { margin }, "left base"),
+                    (right + 3., base_y, if opacity == 1.0 { opaque_base } else { margin }, "right base"),
+                    (x - 3., footer_y, if opacity == 1.0 { opaque_footer } else { margin }, "left footer"),
+                    (right + 3., footer_y, if opacity == 1.0 { opaque_footer } else { margin }, "right footer"),
+                    (mid_x, base_y, base_cell, "base cell"),
+                    (mid_x, footer_y, footer_cell, "footer cell"),
+                ];
+                for (x, y, expected, label) in samples {
+                    let got = image.get_pixel((x * scale) as u32, (y * scale) as u32).0;
+                    println!("opacity {opacity} {label}: {got:?}");
+                    if got.iter().zip(expected).any(|(g, e)| g.abs_diff(e) > 1) {
+                        mismatches.push(format!("opacity {opacity} {label}: got {got:?}, expected {expected:?}"));
+                    }
+                }
+            }
+            mismatches
+        }).unwrap();
+        crate::settings::set((*original).clone());
+        assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
