@@ -149,6 +149,15 @@ Take a terminal's pane away and disable core keep; it keeps running (a sub-agent
 |---|---|
 | `terminal` | yes |
 
+## `terminal.close_policy`
+
+What closing its pane, tab or space does to a terminal: "park" takes the pane away and keeps it running (label herdr.close=park); "kill" ends it again.
+
+| Argument | Required |
+|---|---|
+| `terminal` | yes |
+| `policy` | yes |
+
 ## `terminal.right_click`
 
 Where right-clicks in a terminal (default: the focused one) go when its program takes the mouse: "program" or "menu" (Herdr's, the default). Shift+right-click is always the menu.
@@ -286,6 +295,14 @@ Swap a pane (default: the focused one) with its neighbor in a direction, or with
 | `direction` | no |
 | `pane` | no |
 | `target` | no |
+
+## `pane.toggle_split`
+
+Flip the split containing a pane (default: the focused one) between side-by-side (row) and stacked (column).
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
 
 ## `terminal.peek`
 
