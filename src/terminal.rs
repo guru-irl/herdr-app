@@ -5147,7 +5147,7 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn transparent_terminal_keeps_program_backgrounds_inside_the_grid() {
+    fn terminal_padding_respects_cell_background_opacity() {
         use super::*;
 
         struct EdgePane(Rc<RefCell<Grid>>);
@@ -5163,16 +5163,19 @@ mod tests {
         }
 
         let original = crate::settings::get();
-        let set_look = |opacity: f32| {
-            let look = serde_json::from_value(serde_json::json!({
+        let set_look = |terminal_opacity: f32, cell_opacity: Option<f32>| {
+            let mut look = serde_json::json!({
                 "colors": { "background": "#000000" },
                 "terminal_padding": [10, 6],
-                "terminal_opacity": opacity,
-                "cell_background_opacity": 0.6,
-            })).unwrap();
+                "terminal_opacity": terminal_opacity,
+            });
+            if let Some(opacity) = cell_opacity {
+                look["cell_background_opacity"] = serde_json::json!(opacity);
+            }
+            let look = serde_json::from_value(look).unwrap();
             crate::settings::set(crate::settings::Settings::compose(&crate::settings::Person::default(), &look, true));
         };
-        set_look(1.0);
+        set_look(1.0, Some(0.6));
         #[cfg(target_os = "macos")]
         let renderer = || Ok(Some(Box::new(
             gpui_macos::metal_renderer::MetalHeadlessRenderer::new()?.with_transparency(),
@@ -5198,13 +5201,37 @@ mod tests {
         let mismatches = cx.update_window(window.into(), |view, window, cx| {
             let view = view.downcast::<EdgePane>().unwrap();
             let mut mismatches = Vec::new();
-            for (opacity, margin, base_cell, footer_cell) in [
-                (1.0, [0, 0, 0, 255], [153, 0, 0, 255], [0, 153, 0, 255]),
-                (0.0, [0, 0, 255, 255], [153, 0, 102, 255], [0, 153, 102, 255]),
-                (0.4, [0, 0, 153, 255], [153, 0, 61, 255], [0, 153, 61, 255]),
-                (0.999, [0, 0, 0, 255], [153, 0, 0, 255], [0, 153, 0, 255]),
+            let black = [0, 0, 0, 255];
+            let blue = [0, 0, 255, 255];
+            let dim_blue = [0, 0, 153, 255];
+            let red = [255, 0, 0, 255];
+            let green = [0, 255, 0, 255];
+            let red_on_blue = [153, 0, 102, 255];
+            let green_on_blue = [0, 153, 102, 255];
+            let red_on_dim_blue = [153, 0, 61, 255];
+            let green_on_dim_blue = [0, 153, 61, 255];
+            let red_on_black = [153, 0, 0, 255];
+            let green_on_black = [0, 153, 0, 255];
+            // Expectations are literal colors: margins stay clear with translucent cells,
+            // while opaque cells extend their colors into the padding.
+            for (terminal, cell, base_margin, footer_margin, base_cell, footer_cell) in [
+                (0.0, Some(0.6), blue, blue, red_on_blue, green_on_blue),
+                (0.4, Some(0.6), dim_blue, dim_blue, red_on_dim_blue, green_on_dim_blue),
+                (1.0, Some(0.6), black, black, red_on_black, green_on_black),
+                (0.999, Some(0.6), black, black, red_on_black, green_on_black),
+                (0.0, Some(1.0), red, green, red, green),
+                (0.4, Some(1.0), red, green, red, green),
+                (1.0, Some(1.0), red, green, red, green),
+                (0.999, Some(1.0), red, green, red, green),
+                (0.0, Some(0.999), blue, blue, red, green),
+                (0.4, Some(0.999), dim_blue, dim_blue, red, green),
+                (1.0, Some(0.999), black, black, red, green),
+                (0.0, Some(0.0), blue, blue, blue, blue),
+                (1.0, Some(0.0), black, black, black, black),
+                (0.0, None, red, green, red, green),
             ] {
-                set_look(opacity);
+                set_look(terminal, cell);
+                let cell_label = cell.map_or_else(|| "default".to_owned(), |cell| cell.to_string());
                 let _ = window.draw(cx);
                 let image = window.render_to_image().unwrap();
                 let grid = view.read(cx).0.borrow();
@@ -5216,23 +5243,21 @@ mod tests {
                 let base_y = y + 2.5 * f32::from(grid.cell.height);
                 let footer_y = y + 7.5 * f32::from(grid.cell.height);
                 let mid_x = x + 10.5 * f32::from(grid.cell.width);
-                let opaque_base = [255, 0, 0, 255];
-                let opaque_footer = [0, 255, 0, 255];
                 let samples = [
-                    (mid_x, y - 3., if opacity == 1.0 { opaque_base } else { margin }, "top"),
-                    (mid_x, bottom + 3., if opacity == 1.0 { opaque_footer } else { margin }, "bottom"),
-                    (x - 3., base_y, if opacity == 1.0 { opaque_base } else { margin }, "left base"),
-                    (right + 3., base_y, if opacity == 1.0 { opaque_base } else { margin }, "right base"),
-                    (x - 3., footer_y, if opacity == 1.0 { opaque_footer } else { margin }, "left footer"),
-                    (right + 3., footer_y, if opacity == 1.0 { opaque_footer } else { margin }, "right footer"),
+                    (mid_x, y - 3., base_margin, "top"),
+                    (mid_x, bottom + 3., footer_margin, "bottom"),
+                    (x - 3., base_y, base_margin, "left base"),
+                    (right + 3., base_y, base_margin, "right base"),
+                    (x - 3., footer_y, footer_margin, "left footer"),
+                    (right + 3., footer_y, footer_margin, "right footer"),
                     (mid_x, base_y, base_cell, "base cell"),
                     (mid_x, footer_y, footer_cell, "footer cell"),
                 ];
                 for (x, y, expected, label) in samples {
                     let got = image.get_pixel((x * scale) as u32, (y * scale) as u32).0;
-                    println!("opacity {opacity} {label}: {got:?}");
+                    println!("t={terminal} c={cell_label} {label}: {got:?}");
                     if got.iter().zip(expected).any(|(g, e)| g.abs_diff(e) > 1) {
-                        mismatches.push(format!("opacity {opacity} {label}: got {got:?}, expected {expected:?}"));
+                        mismatches.push(format!("t={terminal} c={cell_label} {label}: got {got:?}, expected {expected:?}"));
                     }
                 }
             }
