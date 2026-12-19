@@ -2929,7 +2929,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
         }
     };
     paint_images(ImageLayer::BelowBackground, window);
-    if let Some(padding_base) = padding && settings.terminal_opacity == 1.0 {
+    if let Some(padding_base) = padding && cell_opacity == 1.0 {
         // Match the base quad at the pane edges and the cell quads at the grid edges.
         let snap_outer = |v: Pixels| {
             let device = f32::from(v) * scale;
