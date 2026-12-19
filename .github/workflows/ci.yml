@@ -173,7 +173,7 @@ jobs:
           bun test scripts/docs.test.ts
           bun scripts/docs.ts check
 
-  # Keep the required check name stable while requiring every platform and the dependency check.
+  # Keep the required check name stable while requiring Linux, Windows, and the dependency check.
   test:
     needs: [platform-tests, dependencies]
     if: always()
